@@ -149,6 +149,35 @@ function makeBot (ctx, cfg, version) {
   // Движение к точке БЕЗ постоянных сбросов пути.
   // ГЛАВНОЕ: пока бот идёт или прыгает - цель НЕ трогаем! Сброс цели в середине прыжка
   // = бот никогда не залезет ни на блок, ни по ступенькам (это и ломало навигацию).
+  // Своя цель: упор по XZ с контролем высоты. Обычный GoalNearXZ принимает ЛЮБУЮ высоту -
+  // бот может «дойти» в подвал под точкой; GoalNear по 3D не достижим на ступенях.
+  class GoalXZNear {
+    constructor (x, y, z, range, yTol = 2.5) {
+      this.x = Math.floor(x)
+      this.y = y
+      this.z = Math.floor(z)
+      this.rangeSq = range * range
+      this.yTol = yTol
+    }
+
+    heuristic (node) {
+      const dx = this.x - node.x
+      const dz = this.z - node.z
+      const dy = this.y - node.y
+      return Math.sqrt(dx * dx + dz * dz) + Math.abs(dy) * 0.5
+    }
+
+    isEnd (node) {
+      const dx = this.x - node.x
+      const dz = this.z - node.z
+      return (dx * dx + dz * dz) <= this.rangeSq && Math.abs(node.y - this.y) <= this.yTol
+    }
+
+    hasChanged () { return false }
+
+    isValid () { return true }
+  }
+
   function moveTo (key, target, range, driftMax = 5) {
     const now = Date.now()
     const drift = !ctx.goalPos ? 999
@@ -167,9 +196,9 @@ function makeBot (ctx, cfg, version) {
     const stillFor = ctx._stillSince ? now - ctx._stillSince : 0
 
     if (!keyChanged) {
-      // бот в движении (идёт/прыгает) - не мешаем, если владелец не убежал совсем
-      if (moving && drift < 16 && now - (ctx.goalSetAt || 0) < 20000) return
-      // бот стоит, но ещё НЕ дошёл до старой цели - возможно прыгает/копает, ждём до 3с
+      // бот в движении (идёт/прыгает) - не мешаем, пока цель не уехала далеко
+      if (moving && drift < 6 && now - (ctx.goalSetAt || 0) < 4000) return
+      // бот стоит, но ещё НЕ дошёл до старой цели - возможно прыгает/преодолевает, ждём до 3с
       const distToGoal = ctx.goalPos
         ? Math.hypot(pos.x - ctx.goalPos.x, pos.z - ctx.goalPos.z)
         : 999
@@ -180,7 +209,9 @@ function makeBot (ctx, cfg, version) {
     ctx.goalPos = { x: target.x, y: target.y, z: target.z }
     ctx.goalSetAt = now
     try {
-      bot.pathfinder.setGoal(new goals.GoalNear(target.x, target.y, target.z, range), false)
+      // упор по XZ с допуском по высоте - доходит и на ступенях, и на неровном месте,
+      // но не «приходит» в подвал под точкой
+      bot.pathfinder.setGoal(new GoalXZNear(target.x, target.y, target.z, range), false)
     } catch (e) { /* не готов */ }
   }
 
@@ -191,6 +222,16 @@ function makeBot (ctx, cfg, version) {
     const distXZ = Math.hypot(pos.x - target.x, pos.z - target.z)
     if (distXZ < settleDist) {
       setGoal(key + 'face', null, false)
+      if (distXZ > 0.22) {
+        // занял место - подтягиваемся к точке мелкими шажками (позиция МАКСИМАЛЬНО точная)
+        try {
+          bot.lookAt(pos.offset(target.x - pos.x, 1.62, target.z - pos.z), true)
+          bot.setControlState('forward', true)
+          setTimeout(() => { try { bot.setControlState('forward', false) } catch (e) {} }, 220)
+        } catch (e) { console.log(`[${ctx.name}] ошибка подгона: ${e.message}`) }
+        return
+      }
+      try { bot.setControlState('forward', false) } catch (e) {}
       try {
         if (faceYaw != null) {
           // строй: все как один смотрят ПРЯМО - одинаковый поворот, голова без наклона
@@ -213,7 +254,7 @@ function makeBot (ctx, cfg, version) {
   function moveRing (radius) {
     const t = ringTargetPos(radius)
     if (t) {
-      settleOrMove('ring', t, 1.2, 1.2)
+      settleOrMove('ring', t, 1.2, 1.3, 3)
     } else if (ctx.lastOwnerPos) {
       setGoal('tolast', () => new goals.GoalNear(ctx.lastOwnerPos.x, ctx.lastOwnerPos.y, ctx.lastOwnerPos.z, 3), false)
     } else {
@@ -264,7 +305,7 @@ function makeBot (ctx, cfg, version) {
     // "тп рабы" - вплотную к владельцу
     if (ctx.teleportUntil && Date.now() < ctx.teleportUntil) {
       const target = ringTargetPos(cfg.formation.teleportRadius)
-      if (target) settleOrMove('tp', target, 0.8, 1.0, 1.2); else setGoal('idle', null, false)
+      if (target) settleOrMove('tp', target, 1.2, 1.3, 1.5); else setGoal('idle', null, false)
       return
     }
     // "Стройся" - ряд перед владельцем: встаём МАКСИМАЛЬНО ровно и все смотрим ПРЯМО
@@ -272,7 +313,7 @@ function makeBot (ctx, cfg, version) {
       const target = rowTargetPos()
       const g = ctx.group
       const faceYaw = ((g && g.formYaw != null) ? g.formYaw : 0) + Math.PI // лицом к владельцу, все одинаково
-      if (target) settleOrMove('row', target, 0.3, 0.35, 1.2, faceYaw); else setGoal('idle', null, false)
+      if (target) settleOrMove('row', target, 1.05, 1.3, 1.5, faceYaw); else setGoal('idle', null, false)
       return
     }
     moveRing(cfg.formation.radiusWalk)
