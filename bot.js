@@ -552,9 +552,8 @@ function makeBot (ctx, cfg, version) {
   bot.on('chat', (username, message) => {
     const un = (username || '').toLowerCase()
     const fromMyOwner = un === ownerName.toLowerCase()
-    // строем и тп может командовать ЛЮБОЙ из владельцев, бронёй - только свой
-    const fromAnyOwner = (cfg.owners || []).some((o) => o.name.toLowerCase() === un)
-    if (!fromMyOwner && !fromAnyOwner) return
+    // командовать ботом может ТОЛЬКО его владелец (не оба владельца, а именно свой)
+    if (!fromMyOwner) return
     const msg = message.toLowerCase().trim()
     // "стойте/стоп" - встать на месте; "иди/двигайтесь" - снова следовать
     if (/(^|\s)(стоп|стой|стойте|замирай|замирайте|замри|замрите|фриз|stop)(\s|$)/u.test(msg)) {
@@ -569,7 +568,7 @@ function makeBot (ctx, cfg, version) {
     }
     if (cfg.gear.commandRegex.test(message)) {
       ctx.frozen = false
-      if (fromMyOwner && ctx.onGearCommand) ctx.onGearCommand()
+      if (ctx.onGearCommand) ctx.onGearCommand()
       return
     }
     if (/(^|\s)(тп|tp)(\s+рабы?)?\s*$/u.test(msg) || /тп\s*рабы?/u.test(msg) || /телепорт/u.test(msg)) {

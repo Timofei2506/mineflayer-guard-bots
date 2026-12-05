@@ -5,7 +5,7 @@
 const owners = [
   {
     name: 'EHOT_EHOTbI4', // владелец (тот, кто заказал)
-    bots: ['Glitch_tkk', 'TommyXpro11', 'Ozixen', 'x3zK']
+    bots: ['Glitch_tkk', 'TommyXpro11', 'Ozixen', 'x3zK', 'dxrklul', 'noluos']
   },
   {
     name: 'EHOTbI4_03rus', // друг
@@ -57,7 +57,7 @@ const cfg = {
   // ---- Выживание ----
   eatBelowHealth: 14,    // есть гэпл, если хп <= 14
   eatCooldownMs: 10000,
-  outfitSetup: false,     // РАЗОВО: при заходе бот сам очистит инвентарь и выдаст топовый комплект (нужен op)
+  outfitSetup: true,     // РАЗОВО: при заходе бот сам очистит инвентарь и выдаст топовый комплект (нужен op)
 
   // ---- GitHub Actions ----
   // Джоба на GHA живёт максимум 6 часов - выходим чуть раньше, чтобы cron перезапустил
