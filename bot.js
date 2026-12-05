@@ -309,21 +309,42 @@ function makeBot (ctx, cfg, version) {
                    items.find((i) => i.name.includes('golden_apple')) ||
                    items.find((i) => i.name.includes('bread') || i.name.includes('cooked'))
       if (!food) return
+      ctx.eatingUntil = Date.now() + 3000 // рука занята едой - maybeSword не мешает
       await bot.equip(food, 'hand')
       bot.activateItem()
       await sleep(1800)
       bot.deactivateItem()
+      await sleep(300)
+      await maybeSword() // вернуть меч в руку после еды
     } catch (e) { /* не смог поесть */ }
   }
 
+  // тотем ВСЕГДА в левой руке: меняем если там пусто ИЛИ мусор ИЛИ тотем кончился
   async function maybeTotem () {
     try {
       const off = bot.inventory.slots[45]
-      if (off) return
+      if (off && off.name.includes('totem')) return // тотем на месте
       const totem = bot.inventory.items().find((i) => i.name.includes('totem'))
       if (!totem) return
       await bot.equip(totem, 'off-hand')
     } catch (e) { /* не смог */ }
+  }
+
+  // меч ВСЕГДА в правой руке (пока не ест)
+  let busySword = false
+  async function maybeSword () {
+    if (busySword || !bot.entity) return
+    if (ctx.eatingUntil && Date.now() < ctx.eatingUntil) return
+    busySword = true
+    try {
+      const hand = bot.heldItem
+      if (hand && (hand.name.includes('sword') || hand.name.includes('axe'))) return // оружие уже в руке
+      const items = bot.inventory.items()
+      const weapon = items.find((i) => i.name.includes('sword')) || items.find((i) => i.name.includes('axe'))
+      if (weapon) await bot.equip(weapon, 'hand')
+    } catch (e) { /* не смог */ } finally {
+      busySword = false
+    }
   }
 
   // Надеваем броню из инвентаря (после получения комплекта броня сама надевается)
@@ -412,8 +433,8 @@ function makeBot (ctx, cfg, version) {
     console.log(`[${ctx.name}] вошёл в игру (версия ${version})`)
     // Настройка навигации: копать препятствия, строить столбики, прыгать уступы, бежать
     const movements = new Movements(bot)
-    movements.canDig = true            // копать блоки на пути
-    movements.allow1by1towers = true   // строить столбики для подъёма (нужны блоки в инвентаре)
+    movements.canDig = false           // НЕ ломать блоки - боты рыли землю под собой
+    movements.allow1by1towers = false  // НЕ ставить блоки под ноги - боты кидали землю под себя
     movements.allowParkour = false     // прыжки с разгоном ломаются сбросом пути - лучше обойти
     movements.allowSprinting = false   // спринт = серверные коррекции "moved wrongly" = бота сбивает
     movements.maxDropDown = 10         // свободно спрыгивать с высоты
@@ -428,9 +449,41 @@ function makeBot (ctx, cfg, version) {
     ctx.intervals.push(setInterval(() => { try { movementTick() } catch (e) {} }, 400))
     ctx.intervals.push(setInterval(() => { try { scanTick() } catch (e) {} }, 500))
     ctx.intervals.push(setInterval(() => { try { attackTick() } catch (e) {} }, 650))
-    ctx.intervals.push(setInterval(() => { try { maybeTotem() } catch (e) {} }, 5000))
+    ctx.intervals.push(setInterval(() => { try { maybeTotem() } catch (e) {} }, 2000))
     ctx.intervals.push(setInterval(() => { try { maybeArmor() } catch (e) {} }, 3000))
+    ctx.intervals.push(setInterval(() => { try { maybeSword() } catch (e) {} }, 2500))
+
+    // Разовая выдача топового комплекта через опку ботов (/clear + /give)
+    if (cfg.outfitSetup && !ctx.outfitDone) {
+      ctx.outfitDone = true
+      setTimeout(() => { giveTopOutfit() }, 4000)
+    }
   })
+
+  // Полная очистка инвентаря + топовый алмазный комплект (работает, у ботов есть op)
+  async function giveTopOutfit () {
+    const n = bot.username
+    try {
+      bot.chat(`/clear ${n}`)
+      await sleep(1200)
+      const ench = (e) => `[enchantments={${e}}]`
+      bot.chat(`/give ${n} diamond_helmet${ench('protection:4,unbreaking:3,mending:1,thorns:3,aqua_affinity:1,respiration:3')} 1`)
+      await sleep(500)
+      bot.chat(`/give ${n} diamond_chestplate${ench('protection:4,unbreaking:3,mending:1,thorns:3')} 1`)
+      await sleep(500)
+      bot.chat(`/give ${n} diamond_leggings${ench('protection:4,unbreaking:3,mending:1,thorns:3')} 1`)
+      await sleep(500)
+      bot.chat(`/give ${n} diamond_boots${ench('protection:4,unbreaking:3,mending:1,thorns:3,feather_falling:4,depth_strider:3')} 1`)
+      await sleep(500)
+      bot.chat(`/give ${n} diamond_sword${ench('sharpness:5,unbreaking:3,mending:1,looting:3,fire_aspect:2,sweeping_edge:3')} 1`)
+      await sleep(500)
+      bot.chat(`/give ${n} totem_of_undying 4`)
+      await sleep(500)
+      bot.chat(`/give ${n} enchanted_golden_apple 64`)
+      console.log(`[${ctx.name}] выдан топовый комплект алмазки`)
+      setTimeout(() => { maybeArmor().then(() => maybeTotem()).then(() => maybeSword()) }, 1500)
+    } catch (e) { /* не смог */ }
+  }
 
   // Запоминаем владельца, чтобы знать, куда возвращаться
   bot.on('entityMoved', (e) => {
@@ -512,6 +565,10 @@ function makeBot (ctx, cfg, version) {
     }
     if (/разойдитесь|разойдись|вольно|рассредоточьтесь|к барьеру/.test(msg)) {
       if (ctx.onFormCommand) ctx.onFormCommand(false)
+      return
+    }
+    if (/выдай\s+комплект|новый\s+комплект|топовый\s+комплект|экипируйся|снаряди/.test(msg)) {
+      giveTopOutfit()
     }
   })
 
