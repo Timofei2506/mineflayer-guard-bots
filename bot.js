@@ -51,6 +51,49 @@ function makeBot (ctx, cfg, version) {
   })
   ctx.bot = bot
 
+  // ===== Совместимость с современными серверами (1.20.3+ / 26.x) =====
+  // 1) Ресурс-пак в configuration-фазе: статусы в НОВОМ порядке
+  //    (0 = accepted, 3 = downloaded). В старом порядке (3->0) Paper/Velocity
+  //    ждут ответа вечно и не пускают в игру - поэтому переопределяем плагин.
+  try {
+    bot._client.removeAllListeners('add_resource_pack')
+    bot._client.removeAllListeners('resource_pack_send')
+    const answerPack = (data) => {
+      try {
+        const uuid = data && data.uuid
+        if (uuid !== undefined && uuid !== null) {
+          bot._client.write('resource_pack_receive', { uuid, result: 0 })
+          bot._client.write('resource_pack_receive', { uuid, result: 3 })
+        } else {
+          bot._client.write('resource_pack_receive', { result: 0 })
+          bot._client.write('resource_pack_receive', { result: 3 })
+        }
+        bot.emit('resourcePack', data && data.url, uuid)
+      } catch (e) { /* не смог ответить */ }
+    }
+    bot._client.on('add_resource_pack', answerPack)
+    bot._client.on('resource_pack_send', answerPack)
+
+    // 2) keep_alive в configuration-фазе (в play отвечает сам minecraft-protocol)
+    bot._client.on('keep_alive', (data) => {
+      if (bot._client.state === 'configuration') {
+        try { bot._client.write('keep_alive', data) } catch (e) {}
+      }
+    })
+
+    // 3) "Кодекс поведения" (26.x) - принимаем, иначе сервер ждёт
+    bot._client.on('code_of_conduct', () => {
+      try { bot._client.write('accept_code_of_conduct', {}) } catch (e) {}
+    })
+
+    // 4) ping в configuration -> pong
+    bot._client.on('ping', (data) => {
+      if (bot._client.state === 'configuration') {
+        try { bot._client.write('pong', { id: data.id }) } catch (e) {}
+      }
+    })
+  } catch (e) { /* старые версии протокола */ }
+
   bot.loadPlugin(pathfinder)
 
   // ---------- состояние ----------

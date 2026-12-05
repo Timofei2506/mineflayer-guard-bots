@@ -1,33 +1,54 @@
 'use strict'
 
-// Выбор версии клиента: сначала просимая (MC_VERSION), затем 1.21.11, затем 1.20.1.
-// Возвращает версию, которую точно понимают mineflayer + minecraft-protocol + minecraft-data.
+// Выбор версии клиента:
+//  1) если указана MC_VERSION - берём её;
+//  2) иначе пингуем сервер и подбираем версию по НОМЕРУ ПРОТОКОЛА
+//     (сервер 26.2 и клиент 26.1 имеют один protocol 775 - это одно и то же);
+//  3) фолбэк: 26.1 / 1.21.11 / 1.20.1.
 
-function pickVersion (wanted) {
+async function pickVersion (cfg) {
   const mcData = require('minecraft-data')
-  let protocolVersions = []
+  const mp = require('minecraft-protocol')
+  const supported = mp.supportedVersions || []
+  const canUse = (v) => {
+    if (supported.length && !supported.includes(v)) return false
+    try { mcData(v); return true } catch (e) { return false }
+  }
+
+  const wanted = cfg.version
+  if (wanted && wanted !== 'auto' && canUse(wanted)) return wanted
+
+  let serverInfo = null
   try {
-    protocolVersions = require('minecraft-protocol').supportedVersions || []
+    serverInfo = await new Promise((resolve, reject) => {
+      mp.ping({ host: cfg.host, port: cfg.port }, (err, res) => (err ? reject(err) : resolve(res)))
+    })
   } catch (e) {
-    protocolVersions = []
+    console.log('[!] Не смог пингануть сервер: ' + e.message.slice(0, 120))
   }
 
-  const candidates = []
-  if (wanted && wanted !== 'auto') candidates.push(wanted)
-  for (const v of ['1.21.11', '1.20.1']) {
-    if (!candidates.includes(v)) candidates.push(v)
-  }
-
-  for (const v of candidates) {
-    try {
-      mcData(v) // бросит, если для версии нет данных
-      if (protocolVersions.length && !protocolVersions.includes(v)) continue
-      return v
-    } catch (e) {
-      // пробуем следующую
+  if (serverInfo && serverInfo.version) {
+    const serverProtocol = serverInfo.version.protocol
+    console.log(`[*] Сервер: ${serverInfo.version.name} (protocol ${serverProtocol})`)
+    for (const v of supported) {
+      if (!canUse(v)) continue
+      try {
+        const md = mcData(v)
+        if (md.version.version === serverProtocol) {
+          console.log(`[*] Версия клиента подобрана по протоколу: ${v}`)
+          return v
+        }
+      } catch (e) { /* пробуем дальше */ }
     }
   }
-  throw new Error('Не найдено ни одной поддерживаемой версии Minecraft (' + candidates.join(', ') + ')')
+
+  for (const v of ['26.1', '1.21.11', '1.20.1']) {
+    if (canUse(v)) {
+      console.log(`[*] Фолбэк-версия клиента: ${v}`)
+      return v
+    }
+  }
+  throw new Error('Не найдено ни одной поддерживаемой версии Minecraft')
 }
 
 module.exports = { pickVersion }

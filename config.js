@@ -53,8 +53,8 @@ const cfg = {
   // ---- GitHub Actions ----
   // Джоба на GHA живёт максимум 6 часов - выходим чуть раньше, чтобы cron перезапустил
   runMinutes: parseInt(process.env.RUN_MINUTES || '290', 10),
-  reconnectDelayMs: 20000,
-  loginStaggerMs: 3000
+  reconnectDelayMs: 20000,   // + случайность 0-15 сек (чтобы не толпиться при реконнекте)
+  loginStaggerMs: 6000       // Paper троттлит подключения с одного IP (1 логин / ~4 сек)
 }
 
 module.exports = cfg
