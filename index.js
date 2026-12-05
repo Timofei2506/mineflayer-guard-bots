@@ -19,11 +19,13 @@ async function main () {
   const groups = []
 
   for (const owner of cfg.owners) {
-    const group = { ownerPos: null } // общая позиция владельца для всей группы
-    const ctxs = owner.bots.map((name) => ({
+    const group = { ownerPos: null, formation: false, gearBusy: false, gearActive: null } // общее состояние группы
+    const ctxs = owner.bots.map((name, idx) => ({
       name,
       ownerName: owner.name,
       group,
+      // свой угол в кольце вокруг владельца: боты окружают его, а не толпятся
+      slotAngle: (Math.PI * 2 * idx) / owner.bots.length + Math.PI / 4,
       bot: null,
       restarting: false,
       needsGear: false,
@@ -41,6 +43,14 @@ async function main () {
       ctx.onRespawn = () => {
         // "и так же у рэгзэна" - после смерти бот сам встаёт в очередь за новым комплектом
         setTimeout(() => gearService.triggerOne(ctx, 'после респавна'), 3000)
+      }
+      ctx.onFormCommand = (on) => {
+        if (group.formation === on) return // команда слышна всем ботами - обрабатываем один раз
+        group.formation = on
+        console.log(`[*] ${owner.name}: ${on ? 'Стройся!' : 'Разойдись!'}`)
+        if (ctx.bot) {
+          ctx.bot.chat(on ? `${ctx.name}: выстраиваюсь вокруг владельца!` : `${ctx.name}: рассредоточился!`)
+        }
       }
     }
 

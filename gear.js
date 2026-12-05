@@ -8,6 +8,17 @@ const { goals } = require('mineflayer-pathfinder')
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
+// goto с таймаутом: очередь НИКОГДА не зависнет, если pathfinder не дошёл до цели
+async function safeGoto (bot, goal, timeoutMs = 20000) {
+  try {
+    await Promise.race([
+      bot.pathfinder.goto(goal),
+      sleep(timeoutMs)
+    ])
+  } catch (e) { /* не дошёл - продолжаем */ }
+  try { bot.pathfinder.setGoal(null) } catch (e) {}
+}
+
 // ---- Проверка комплекта ------
 // Названия предметов могут отличаться на сервере, поэтому:
 //  * броня определяется по ТИПУ предмета (шлем/нагрудник/поножи/ботинки) + надетые слоты
@@ -57,16 +68,10 @@ function describeStatus (s) {
   return `броня ${s.armor}/4, меч ${s.swords}, тотемы ${s.totems}, гэплы ${s.gapples}`
 }
 
-// Позиция для отхода: 5 блоков ОТ владельца в сторону бота
-function awayPosition (bot, ownerPos) {
-  const p = bot.entity.position
-  let dx = p.x - ownerPos.x
-  let dy = p.y - ownerPos.y
-  let dz = p.z - ownerPos.z
-  const len = Math.sqrt(dx * dx + dy * dy + dz * dz)
-  if (len < 0.5) { dx = 1; dy = 0; dz = 0 }
-  const k = 5 / (len || 1)
-  return { x: ownerPos.x + dx * k, y: p.y, z: ownerPos.z + dz * k }
+// Позиция на кольце вокруг владельца: каждый бот на своём углу (slotAngle)
+function ringAwayPosition (ctx, ownerPos, radius) {
+  const a = ctx.slotAngle || 0
+  return { x: ownerPos.x + radius * Math.cos(a), y: ownerPos.y, z: ownerPos.z + radius * Math.sin(a) }
 }
 
 class GearService {
@@ -106,16 +111,23 @@ class GearService {
   async _process () {
     if (this.processing) return
     this.processing = true
-    while (this.queue.length > 0) {
-      const ctx = this.queue.shift()
-      try {
-        await this._turn(ctx)
-      } catch (e) {
-        console.log(`[gear:${this.ownerName}] ошибка у ${ctx.name}: ${e.message}`)
+    // помечаем группе, что идёт выдача - все лишние отходят далеко
+    const grp = this.ctxs[0] && this.ctxs[0].group
+    if (grp) grp.gearBusy = true
+    try {
+      while (this.queue.length > 0) {
+        const ctx = this.queue.shift()
+        try {
+          await this._turn(ctx)
+        } catch (e) {
+          console.log(`[gear:${this.ownerName}] ошибка у ${ctx.name}: ${e.message}`)
+        }
+        await sleep(1500) // пауза между ботами
       }
-      await sleep(1500) // пауза между ботами
+    } finally {
+      if (grp) { grp.gearBusy = false; grp.gearActive = null }
+      this.processing = false
     }
-    this.processing = false
   }
 
   async _turn (ctx) {
@@ -128,6 +140,7 @@ class GearService {
     ctx.gearMode = true
     ctx.gearPhase = 'goto'
     ctx.lastGearAt = Date.now()
+    if (ctx.group) ctx.group.gearActive = ctx // только этот бот подходит, остальные отошли
     try {
       bot.chat(`${ctx.name}: иду за бронёй`)
 
@@ -148,7 +161,7 @@ class GearService {
         bot.chat(`${ctx.name}: не вижу владельца, пропускаю`)
         return
       }
-      await bot.pathfinder.goto(new goals.GoalNear(dest.x, dest.y, dest.z, 2.5)).catch(() => {})
+      await safeGoto(bot, new goals.GoalNear(dest.x, dest.y, dest.z, 2.5), 25000)
 
       // стоим и ждём, пока владелец выдаст комплект; сами подбираем брошенное
       ctx.gearPhase = 'wait'
@@ -168,10 +181,7 @@ class GearService {
           }
           if (drop && drop.position) {
             const p = drop.position
-            await Promise.race([
-              bot.pathfinder.goto(new goals.GoalNear(p.x, p.y, p.z, 0.3)),
-              sleep(2500)
-            ]).catch(() => {})
+            await safeGoto(bot, new goals.GoalNear(p.x, p.y, p.z, 0.5), 3000)
           }
         } catch (e) { /* не удалось подойти к предмету */ }
 
@@ -183,10 +193,7 @@ class GearService {
           const oeEnt = oe && oe.entity ? oe.entity : null
           if (oeEnt && oeEnt.position && oeEnt.position.distanceTo(bot.entity.position) > 4) {
             const q = oeEnt.position
-            await Promise.race([
-              bot.pathfinder.goto(new goals.GoalNear(q.x, q.y, q.z, 2.5)),
-              sleep(2500)
-            ]).catch(() => {})
+            await safeGoto(bot, new goals.GoalNear(q.x, q.y, q.z, 2.5), 6000)
           }
         } catch (e) { /* не удалось догнать владельца */ }
 
@@ -200,19 +207,20 @@ class GearService {
         bot.chat(`${ctx.name}: не получил полный комплект (${describeStatus(status)}), уступаю очередь`)
       }
 
-      // отходим, чтобы подошёл следующий
+      // отходим на ДАЛЬНЕЕ кольцо (как и все, кто ждёт очереди), чтобы подошёл следующий
       ctx.gearPhase = 'leave'
       const oe2 = Object.values(bot.players || {}).find(
         (p) => p && p.username && p.username.toLowerCase() === this.ownerName.toLowerCase()
       )
       const oeEnt2 = oe2 && oe2.entity ? oe2.entity : null
-      const from = oeEnt2 && oeEnt2.position ? oeEnt2.position : dest
-      const away = awayPosition(bot, from)
-      await bot.pathfinder.goto(new goals.GoalNear(away.x, away.y, away.z, 1.5)).catch(() => {})
+      const from = (oeEnt2 && oeEnt2.position) || dest
+      const away = ringAwayPosition(ctx, from, this.cfg.formation.radiusGearWait)
+      await safeGoto(bot, new goals.GoalNear(away.x, away.y, away.z, 1), 20000)
     } finally {
       ctx.gearMode = false
       ctx.gearPhase = null
       ctx.inGearTurn = false
+      if (ctx.group && ctx.group.gearActive === ctx) ctx.group.gearActive = null
       try {
         ctx.needsGear = !gearStatus(bot, this.cfg.gear).ok
       } catch (e) {

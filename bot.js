@@ -114,14 +114,45 @@ function makeBot (ctx, cfg, version) {
     return null
   }
 
-  // ---------- движение (единый тик, чтобы не дёргать pathfinder) ----------
-  function setGoal (key, makeGoal) {
+  // ---------- движение: кольцевая формация вокруг владельца ----------
+  // Каждый бот имеет свой угол (slotAngle), поэтому они окружают владельца, а не толпятся в одной точке
+  function ringTargetPos (radius) {
+    const base = (ctx.group && ctx.group.ownerPos) || ctx.lastOwnerPos
+    if (!base) return null
+    const a = ctx.slotAngle || 0
+    return { x: base.x + radius * Math.cos(a), y: base.y, z: base.z + radius * Math.sin(a) }
+  }
+
+  function setGoal (key, makeGoal, dynamic) {
     if (ctx.movementKey === key) return
     ctx.movementKey = key
     try {
-      // dynamic=true для следования за движущейся целью (владелец/враг)
-      bot.pathfinder.setGoal(makeGoal ? makeGoal() : null, key === 'follow' || key === 'fight')
+      bot.pathfinder.setGoal(makeGoal ? makeGoal() : null, !!dynamic)
     } catch (e) { /* pathfinder может быть не готов */ }
+  }
+
+  function moveRing (radius) {
+    const t = ringTargetPos(radius)
+    if (!t) {
+      if (ctx.lastOwnerPos) {
+        setGoal('tolast', () => new goals.GoalNear(ctx.lastOwnerPos.x, ctx.lastOwnerPos.y, ctx.lastOwnerPos.z, 3), false)
+      } else {
+        setGoal('idle', null, false)
+      }
+      return
+    }
+    // цель обновляем только если она сдвинулась (иначе pathfinder будет пересчитывать всё время)
+    const now = Date.now()
+    const moved = !ctx.ringGoalPos ||
+      Math.abs(ctx.ringGoalPos.x - t.x) + Math.abs(ctx.ringGoalPos.z - t.z) > 2.5
+    if (moved || now - (ctx.ringSetAt || 0) > 6000) {
+      ctx.ringGoalPos = t
+      ctx.ringSetAt = now
+      ctx.movementKey = 'ring'
+      try {
+        bot.pathfinder.setGoal(new goals.GoalNear(t.x, t.y, t.z, 1), false)
+      } catch (e) { /* не готов */ }
+    }
   }
 
   function movementTick () {
@@ -139,16 +170,17 @@ function makeBot (ctx, cfg, version) {
     }
     const t = ctx.target
     if (t && t.position && t.isValid !== false && t.health > 0) {
-      setGoal('fight', () => new goals.GoalFollow(t, 2))
+      setGoal('fight', () => new goals.GoalFollow(t, 2), true)
       return
     }
-    if (oe && oe.position) {
-      setGoal('follow', () => new goals.GoalFollow(oe, cfg.followDistance))
-    } else if (ctx.lastOwnerPos) {
-      setGoal('tolast', () => new goals.GoalNear(ctx.lastOwnerPos.x, ctx.lastOwnerPos.y, ctx.lastOwnerPos.z, 3))
-    } else {
-      setGoal('idle', null)
+    // идёт выдача брони: пока очередь не моя - стоим ДАЛЕКО (чтобы комплект падал тому, кто подошёл)
+    const busy = ctx.group && ctx.group.gearBusy
+    const active = ctx.group && ctx.group.gearActive
+    if (busy && active !== ctx) {
+      moveRing(cfg.formation.radiusGearWait)
+      return
     }
+    moveRing(ctx.group && ctx.group.formation ? cfg.formation.radiusForm : cfg.formation.radiusWalk)
   }
 
   // ---------- выбор цели ----------
@@ -316,11 +348,16 @@ function makeBot (ctx, cfg, version) {
   // ---------- события ----------
   bot.once('spawn', () => {
     console.log(`[${ctx.name}] вошёл в игру (версия ${version})`)
+    // Настройка навигации: копать препятствия, строить столбики, прыгать уступы, бежать
     const movements = new Movements(bot)
-    movements.canDig = true
-    movements.allow1by1towers = true
-    movements.allowFreeMotion = true
+    movements.canDig = true            // копать блоки на пути
+    movements.allow1by1towers = true   // строить столбики для подъёма (нужны блоки в инвентаре)
+    movements.allowParkour = true      // прыжки через уступы и ямы
+    movements.allowSprinting = true
+    movements.maxDropDown = 10         // свободно спрыгивать с высоты
+    movements.allowFreeMotion = false  // НЕ «полёт» - иначе маршруты не проходимы пешком
     try { bot.pathfinder.setMovements(movements) } catch (e) {}
+    try { bot.pathfinder.thinkTimeout = 8000 } catch (e) {}
     ctx.movementKey = ''
 
     // Интервалы привязаны к ctx и пересоздаются при реконнекте
@@ -391,11 +428,20 @@ function makeBot (ctx, cfg, version) {
     if (ctx.onRespawn) ctx.onRespawn()
   })
 
-  // Команда владельца "Подойдите за бронёй" (сравнение без учёта регистра)
+  // Команды владельца (сравнение без учёта регистра)
   bot.on('chat', (username, message) => {
     if (!username || username.toLowerCase() !== ownerName.toLowerCase()) return
+    const msg = message.toLowerCase().trim()
     if (cfg.gear.commandRegex.test(message)) {
       if (ctx.onGearCommand) ctx.onGearCommand()
+      return
+    }
+    if (/постройся|стройся|формация|вокруг меня/.test(msg)) {
+      if (ctx.onFormCommand) ctx.onFormCommand(true)
+      return
+    }
+    if (/разойдитесь|разойдись|вольно|рассредоточьтесь|к барьеру/.test(msg)) {
+      if (ctx.onFormCommand) ctx.onFormCommand(false)
     }
   })
 
