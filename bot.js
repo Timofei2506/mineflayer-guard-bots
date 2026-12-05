@@ -186,17 +186,25 @@ function makeBot (ctx, cfg, version) {
 
   // Довести до точки РОВНО; заняв место - встать и смотреть ПРЯМО на владельца:
   // точка взгляда на уровне глаз => голова без наклона (не в пол и не в небо).
-  function settleOrMove (key, target, moveRange, settleDist, driftMax) {
+  function settleOrMove (key, target, moveRange, settleDist, driftMax, faceYaw) {
     const pos = bot.entity.position
     const distXZ = Math.hypot(pos.x - target.x, pos.z - target.z)
     if (distXZ < settleDist) {
       setGoal(key + 'face', null, false)
-      const look = (ownerEntity() && ownerEntity().position) || ctx.lastOwnerPos
-      if (look) {
-        try {
-          bot.lookAt(pos.offset(look.x - pos.x, 1.62, look.z - pos.z), true)
-        } catch (e) { /* не готов */ }
-      }
+      try {
+        if (faceYaw != null) {
+          // строй: все как один смотрят ПРЯМО - одинаковый поворот, голова без наклона
+          bot.look(faceYaw, 0, true).then(() => {
+            if (ctx._faceLog !== key + faceYaw) {
+              ctx._faceLog = key + faceYaw
+              console.log(`[${ctx.name}] строй: взгляд поставлен (цель ${faceYaw.toFixed(2)}, стало yaw ${bot.entity.yaw.toFixed(2)})`)
+            }
+          }).catch((e) => console.log(`[${ctx.name}] ошибка взгляда: ${e.message}`))
+        } else {
+          const look = (ownerEntity() && ownerEntity().position) || ctx.lastOwnerPos
+          if (look) bot.lookAt(pos.offset(look.x - pos.x, 1.62, look.z - pos.z), true)
+        }
+      } catch (e) { console.log(`[${ctx.name}] ошибка взгляда: ${e.message}`) }
       return
     }
     moveTo(key, target, moveRange, driftMax)
@@ -259,10 +267,12 @@ function makeBot (ctx, cfg, version) {
       if (target) settleOrMove('tp', target, 0.8, 1.0, 1.2); else setGoal('idle', null, false)
       return
     }
-    // "Стройся" - ряд перед владельцем: встаём МАКСИМАЛЬНО ровно и смотрим прямо
+    // "Стройся" - ряд перед владельцем: встаём МАКСИМАЛЬНО ровно и все смотрим ПРЯМО
     if (ctx.group && ctx.group.formation) {
       const target = rowTargetPos()
-      if (target) settleOrMove('row', target, 0.3, 0.35, 1.2); else setGoal('idle', null, false)
+      const g = ctx.group
+      const faceYaw = ((g && g.formYaw != null) ? g.formYaw : 0) + Math.PI // лицом к владельцу, все одинаково
+      if (target) settleOrMove('row', target, 0.3, 0.35, 1.2, faceYaw); else setGoal('idle', null, false)
       return
     }
     moveRing(cfg.formation.radiusWalk)

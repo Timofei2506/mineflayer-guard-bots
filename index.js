@@ -53,7 +53,7 @@ async function main () {
         if (group.formation === on) return // команда слышна всем ботами - обрабатываем один раз
         group.formation = on
         if (on && group.ownerYaw != null) group.formYaw = group.ownerYaw // ряд фиксируем по взгляду владельца
-        console.log(`[*] ${owner.name}: ${on ? 'Стройся!' : 'Разойдись!'}`)
+        console.log(`[*] ${owner.name}: ${on ? 'Стройся!' : 'Разойдись!'} (formYaw=${group.formYaw.toFixed(2)}, ownerYaw=${group.ownerYaw == null ? 'нет' : group.ownerYaw.toFixed(2)})`)
         if (ctx.bot) {
           ctx.bot.chat(on ? `${ctx.name}: выстраиваюсь в ряд!` : `${ctx.name}: рассредоточился!`)
         }
