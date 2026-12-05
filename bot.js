@@ -149,12 +149,12 @@ function makeBot (ctx, cfg, version) {
   // Движение к точке БЕЗ постоянных сбросов пути.
   // ГЛАВНОЕ: пока бот идёт или прыгает - цель НЕ трогаем! Сброс цели в середине прыжка
   // = бот никогда не залезет ни на блок, ни по ступенькам (это и ломало навигацию).
-  function moveTo (key, target, range) {
+  function moveTo (key, target, range, driftMax = 5) {
     const now = Date.now()
     const drift = !ctx.goalPos ? 999
       : Math.abs(ctx.goalPos.x - target.x) + Math.abs(ctx.goalPos.z - target.z)
     const keyChanged = ctx.movementKey !== key
-    if (!keyChanged && drift <= 5) return // цель почти та же - путь не трогаем (меньше рывков)
+    if (!keyChanged && drift <= driftMax) return // цель почти та же - путь не трогаем (меньше рывков)
 
     const pos = bot.entity.position
     const moving = ctx._lastPos && pos.distanceTo(ctx._lastPos) > 0.1
@@ -184,10 +184,28 @@ function makeBot (ctx, cfg, version) {
     } catch (e) { /* не готов */ }
   }
 
+  // Довести до точки РОВНО; заняв место - встать и смотреть ПРЯМО на владельца:
+  // точка взгляда на уровне глаз => голова без наклона (не в пол и не в небо).
+  function settleOrMove (key, target, moveRange, settleDist, driftMax) {
+    const pos = bot.entity.position
+    const distXZ = Math.hypot(pos.x - target.x, pos.z - target.z)
+    if (distXZ < settleDist) {
+      setGoal(key + 'face', null, false)
+      const look = (ownerEntity() && ownerEntity().position) || ctx.lastOwnerPos
+      if (look) {
+        try {
+          bot.lookAt(pos.offset(look.x - pos.x, 1.62, look.z - pos.z), true)
+        } catch (e) { /* не готов */ }
+      }
+      return
+    }
+    moveTo(key, target, moveRange, driftMax)
+  }
+
   function moveRing (radius) {
     const t = ringTargetPos(radius)
     if (t) {
-      moveTo('ring', t, 1.2)
+      settleOrMove('ring', t, 1.2, 1.2)
     } else if (ctx.lastOwnerPos) {
       setGoal('tolast', () => new goals.GoalNear(ctx.lastOwnerPos.x, ctx.lastOwnerPos.y, ctx.lastOwnerPos.z, 3), false)
     } else {
@@ -238,13 +256,13 @@ function makeBot (ctx, cfg, version) {
     // "тп рабы" - вплотную к владельцу
     if (ctx.teleportUntil && Date.now() < ctx.teleportUntil) {
       const target = ringTargetPos(cfg.formation.teleportRadius)
-      if (target) moveTo('tp', target, 0.8); else setGoal('idle', null, false)
+      if (target) settleOrMove('tp', target, 0.8, 1.0, 1.2); else setGoal('idle', null, false)
       return
     }
-    // "Стройся" - ряд перед владельцем
+    // "Стройся" - ряд перед владельцем: встаём МАКСИМАЛЬНО ровно и смотрим прямо
     if (ctx.group && ctx.group.formation) {
       const target = rowTargetPos()
-      if (target) moveTo('row', target, 0.9); else setGoal('idle', null, false)
+      if (target) settleOrMove('row', target, 0.3, 0.35, 1.2); else setGoal('idle', null, false)
       return
     }
     moveRing(cfg.formation.radiusWalk)
@@ -451,7 +469,7 @@ function makeBot (ctx, cfg, version) {
     // Интервалы привязаны к ctx и пересоздаются при реконнекте
     if (ctx.intervals) ctx.intervals.forEach((id) => clearInterval(id))
     ctx.intervals = []
-    ctx.intervals.push(setInterval(() => { try { movementTick() } catch (e) {} }, 400))
+    ctx.intervals.push(setInterval(() => { try { movementTick() } catch (e) { console.log(`[${ctx.name}] ошибка движения: ${e.message}`) } }, 400))
     ctx.intervals.push(setInterval(() => { try { scanTick() } catch (e) {} }, 500))
     ctx.intervals.push(setInterval(() => { try { attackTick() } catch (e) {} }, 650))
     ctx.intervals.push(setInterval(() => { try { maybeTotem() } catch (e) {} }, 2000))
