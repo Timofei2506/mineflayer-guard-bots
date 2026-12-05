@@ -154,7 +154,7 @@ function makeBot (ctx, cfg, version) {
     const drift = !ctx.goalPos ? 999
       : Math.abs(ctx.goalPos.x - target.x) + Math.abs(ctx.goalPos.z - target.z)
     const keyChanged = ctx.movementKey !== key
-    if (!keyChanged && drift <= 2) return // цель та же - путь не трогаем
+    if (!keyChanged && drift <= 5) return // цель почти та же - путь не трогаем (меньше рывков)
 
     const pos = bot.entity.position
     const moving = ctx._lastPos && pos.distanceTo(ctx._lastPos) > 0.1
@@ -187,7 +187,7 @@ function makeBot (ctx, cfg, version) {
   function moveRing (radius) {
     const t = ringTargetPos(radius)
     if (t) {
-      moveTo('ring', t, 0.8)
+      moveTo('ring', t, 1.2)
     } else if (ctx.lastOwnerPos) {
       setGoal('tolast', () => new goals.GoalNear(ctx.lastOwnerPos.x, ctx.lastOwnerPos.y, ctx.lastOwnerPos.z, 3), false)
     } else {
@@ -197,6 +197,11 @@ function makeBot (ctx, cfg, version) {
 
   function movementTick () {
     if (!bot.entity) return
+    // команда "стойте" - стоим на месте, никуда не идём (атака рядом остаётся)
+    if (ctx.frozen) {
+      setGoal('frozen', null, false)
+      return
+    }
     // всегда помним, где владелец (даже в бою) - и для себя, и для группы
     const oe = ownerEntity()
     if (oe && oe.position) {
@@ -233,13 +238,13 @@ function makeBot (ctx, cfg, version) {
     // "тп рабы" - вплотную к владельцу
     if (ctx.teleportUntil && Date.now() < ctx.teleportUntil) {
       const target = ringTargetPos(cfg.formation.teleportRadius)
-      if (target) moveTo('tp', target, 0.6); else setGoal('idle', null, false)
+      if (target) moveTo('tp', target, 0.8); else setGoal('idle', null, false)
       return
     }
     // "Стройся" - ряд перед владельцем
     if (ctx.group && ctx.group.formation) {
       const target = rowTargetPos()
-      if (target) moveTo('row', target, 0.7); else setGoal('idle', null, false)
+      if (target) moveTo('row', target, 0.9); else setGoal('idle', null, false)
       return
     }
     moveRing(cfg.formation.radiusWalk)
@@ -469,18 +474,18 @@ function makeBot (ctx, cfg, version) {
       const ench = (e) => `[enchantments={${e}}]`
       bot.chat(`/give ${n} diamond_helmet${ench('protection:4,unbreaking:3,mending:1,thorns:3,aqua_affinity:1,respiration:3')} 1`)
       await sleep(500)
-      bot.chat(`/give ${n} diamond_chestplate${ench('protection:4,unbreaking:3,mending:1,thorns:3')} 1`)
+      bot.chat(`/give ${n} netherite_chestplate${ench('protection:4,unbreaking:3,mending:1,thorns:3')} 1`)
       await sleep(500)
-      bot.chat(`/give ${n} diamond_leggings${ench('protection:4,unbreaking:3,mending:1,thorns:3')} 1`)
+      bot.chat(`/give ${n} netherite_leggings${ench('protection:4,unbreaking:3,mending:1,thorns:3')} 1`)
       await sleep(500)
       bot.chat(`/give ${n} diamond_boots${ench('protection:4,unbreaking:3,mending:1,thorns:3,feather_falling:4,depth_strider:3')} 1`)
       await sleep(500)
-      bot.chat(`/give ${n} diamond_sword${ench('sharpness:5,unbreaking:3,mending:1,looting:3,fire_aspect:2,sweeping_edge:3')} 1`)
+      bot.chat(`/give ${n} netherite_sword${ench('sharpness:5,unbreaking:3,mending:1,looting:3,fire_aspect:2,sweeping_edge:3')} 1`)
       await sleep(500)
       bot.chat(`/give ${n} totem_of_undying 4`)
       await sleep(500)
       bot.chat(`/give ${n} enchanted_golden_apple 64`)
-      console.log(`[${ctx.name}] выдан топовый комплект алмазки`)
+      console.log(`[${ctx.name}] выдан топовый комплект (меч незерит, броня незерит+алмаз)`)
       setTimeout(() => { maybeArmor().then(() => maybeTotem()).then(() => maybeSword()) }, 1500)
     } catch (e) { /* не смог */ }
   }
@@ -551,19 +556,34 @@ function makeBot (ctx, cfg, version) {
     const fromAnyOwner = (cfg.owners || []).some((o) => o.name.toLowerCase() === un)
     if (!fromMyOwner && !fromAnyOwner) return
     const msg = message.toLowerCase().trim()
+    // "стойте/стоп" - встать на месте; "иди/двигайтесь" - снова следовать
+    if (/(^|\s)(стоп|стой|стойте|замирай|замирайте|замри|замрите|фриз|stop)(\s|$)/u.test(msg)) {
+      ctx.frozen = true
+      bot.chat('Стою на месте')
+      return
+    }
+    if (/(^|\s)(иди|идите|двигайся|двигайтесь|следуй|следуйте|шагай|шагайте|гуляй|гуляйте|resume|отбой)(\s|$)/u.test(msg)) {
+      ctx.frozen = false
+      bot.chat('Продолжаю движение')
+      return
+    }
     if (cfg.gear.commandRegex.test(message)) {
+      ctx.frozen = false
       if (fromMyOwner && ctx.onGearCommand) ctx.onGearCommand()
       return
     }
     if (/(^|\s)(тп|tp)(\s+рабы?)?\s*$/u.test(msg) || /тп\s*рабы?/u.test(msg) || /телепорт/u.test(msg)) {
+      ctx.frozen = false
       if (ctx.onTeleportCommand) ctx.onTeleportCommand()
       return
     }
     if (/постройся|стройся|формация|вокруг меня/.test(msg)) {
+      ctx.frozen = false
       if (ctx.onFormCommand) ctx.onFormCommand(true)
       return
     }
     if (/разойдитесь|разойдись|вольно|рассредоточьтесь|к барьеру/.test(msg)) {
+      ctx.frozen = false
       if (ctx.onFormCommand) ctx.onFormCommand(false)
       return
     }
