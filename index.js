@@ -19,13 +19,14 @@ async function main () {
   const groups = []
 
   for (const owner of cfg.owners) {
-    const group = { ownerPos: null, formation: false, gearBusy: false, gearActive: null } // общее состояние группы
+    const group = { ownerPos: null, ownerYaw: null, formation: false, formYaw: 0, rowCount: owner.bots.length, gearBusy: false, gearActive: null, teleportAt: 0 } // общее состояние группы
     const ctxs = owner.bots.map((name, idx) => ({
       name,
       ownerName: owner.name,
       group,
-      // свой угол в кольце вокруг владельца: боты окружают его, а не толпятся
+      // свой угол в кольце вокруг владельца и позиция в ряду: боты окружают его, а не толпятся
       slotAngle: (Math.PI * 2 * idx) / owner.bots.length + Math.PI / 4,
+      slotIndex: idx,
       bot: null,
       restarting: false,
       needsGear: false,
@@ -45,11 +46,25 @@ async function main () {
         setTimeout(() => gearService.triggerOne(ctx, 'после респавна'), 3000)
       }
       ctx.onFormCommand = (on) => {
+        if (on && group.formation) {
+          if (group.ownerYaw != null) group.formYaw = group.ownerYaw // повторная команда - освежаем направление ряда
+          return
+        }
         if (group.formation === on) return // команда слышна всем ботами - обрабатываем один раз
         group.formation = on
+        if (on && group.ownerYaw != null) group.formYaw = group.ownerYaw // ряд фиксируем по взгляду владельца
         console.log(`[*] ${owner.name}: ${on ? 'Стройся!' : 'Разойдись!'}`)
         if (ctx.bot) {
-          ctx.bot.chat(on ? `${ctx.name}: выстраиваюсь вокруг владельца!` : `${ctx.name}: рассредоточился!`)
+          ctx.bot.chat(on ? `${ctx.name}: выстраиваюсь в ряд!` : `${ctx.name}: рассредоточился!`)
+        }
+      }
+      ctx.onTeleportCommand = () => {
+        // настоящий /tp (работает, если бота опнуть на сервере) + мгновенный прибег к владельцу
+        try { ctx.bot.chat(`/tp ${ctx.bot.username} ${owner.name}`) } catch (e) {}
+        ctx.teleportUntil = Date.now() + 30000
+        if (Date.now() - group.teleportAt > 5000) {
+          group.teleportAt = Date.now()
+          console.log(`[*] ${owner.name}: "тп рабы" - бегу к владельцу!`)
         }
       }
     }
