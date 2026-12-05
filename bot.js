@@ -1,0 +1,369 @@
+'use strict'
+
+// Ядро бота: подключение, слежение за владельцем, охрана от мобов и агрессивных игроков,
+// без френдли-файра (друг друга и владельцев не бьём).
+
+const mineflayer = require('mineflayer')
+const { pathfinder, Movements, goals } = require('mineflayer-pathfinder')
+const { gearStatus } = require('./gear')
+
+const HOSTILE_MOBS = new Set([
+  'zombie', 'zombie_villager', 'zombie_pigman', 'zombified_piglin', 'husk', 'drowned',
+  'skeleton', 'stray', 'wither_skeleton', 'bogged',
+  'creeper', 'spider', 'cave_spider', 'witch',
+  'enderman', 'endermite', 'silverfish', 'slime', 'magma_cube',
+  'blaze', 'ghast', 'shulker', 'guardian', 'elder_guardian', 'phantom',
+  'pillager', 'vindicator', 'evoker', 'vex', 'ravager', 'illusioner',
+  'hoglin', 'zoglin', 'piglin', 'piglin_brute',
+  'warden', 'breeze', 'creaking', 'wither', 'ender_dragon', 'giant'
+])
+
+const SWORD_PRIORITY = ['netherite_sword', 'diamond_sword', 'iron_sword', 'stone_sword', 'golden_sword', 'wooden_sword']
+
+function makeFriendlyChecker (friendlySet) {
+  return (username) => !!username && friendlySet.has(username.toLowerCase())
+}
+
+function isHostileEntity (e) {
+  if (!e) return false
+  const t = (e.type || '').toLowerCase()
+  if (t === 'hostile') return true
+  const name = (e.name || e.mobType || '').toLowerCase()
+  return HOSTILE_MOBS.has(name)
+}
+
+function sleep (ms) { return new Promise((resolve) => setTimeout(resolve, ms)) }
+
+// ============================================================
+// makeBot: создаёт бота и все обработчики. ctx - постоянный
+// объект состояния, переживающий реконнекты (ctx.bot меняется).
+// ============================================================
+function makeBot (ctx, cfg, version) {
+  const isFriendly = makeFriendlyChecker(cfg.FRIENDLY)
+
+  const bot = mineflayer.createBot({
+    host: cfg.host,
+    port: cfg.port,
+    username: ctx.name,
+    version,
+    auth: 'offline',
+    hideErrors: true
+  })
+  ctx.bot = bot
+
+  bot.loadPlugin(pathfinder)
+
+  // ---------- состояние ----------
+  ctx.target = null               // текущая цель атаки (entity)
+  ctx.recentAttackers = ctx.recentAttackers || new Map() // id -> timestamp истечения
+  ctx.lastOwnerPos = ctx.lastOwnerPos || null
+  ctx.lastEat = 0
+  ctx.movementKey = ''
+
+  const ownerName = ctx.ownerName
+
+  function ownerEntity () {
+    const players = bot.players || {}
+    for (const key of Object.keys(players)) {
+      const p = players[key]
+      if (p && p.username && p.username.toLowerCase() === ownerName.toLowerCase() && p.entity) return p.entity
+    }
+    return null
+  }
+
+  // ---------- движение (единый тик, чтобы не дёргать pathfinder) ----------
+  function setGoal (key, makeGoal) {
+    if (ctx.movementKey === key) return
+    ctx.movementKey = key
+    try {
+      // dynamic=true для следования за движущейся целью (владелец/враг)
+      bot.pathfinder.setGoal(makeGoal ? makeGoal() : null, key === 'follow' || key === 'fight')
+    } catch (e) { /* pathfinder может быть не готов */ }
+  }
+
+  function movementTick () {
+    if (!bot.entity) return
+    // всегда помним, где владелец (даже в бою) - и для себя, и для группы
+    const oe = ownerEntity()
+    if (oe && oe.position) {
+      ctx.lastOwnerPos = oe.position.clone()
+      if (ctx.group) ctx.group.ownerPos = oe.position.clone()
+    }
+    if (ctx.gearMode) {
+      // во время очереди за бронёй цели ставит gear.js
+      ctx.movementKey = ''
+      return
+    }
+    const t = ctx.target
+    if (t && t.position && t.isValid !== false && t.health > 0) {
+      setGoal('fight', () => new goals.GoalFollow(t, 2))
+      return
+    }
+    if (oe && oe.position) {
+      setGoal('follow', () => new goals.GoalFollow(oe, cfg.followDistance))
+    } else if (ctx.lastOwnerPos) {
+      setGoal('tolast', () => new goals.GoalNear(ctx.lastOwnerPos.x, ctx.lastOwnerPos.y, ctx.lastOwnerPos.z, 3))
+    } else {
+      setGoal('idle', null)
+    }
+  }
+
+  // ---------- выбор цели ----------
+  function pickTarget () {
+    const me = bot.entity
+    if (!me) return null
+    const now = Date.now()
+    const ownerPos = (ownerEntity() && ownerEntity().position) || ctx.lastOwnerPos
+    let best = null
+    let bestScore = Infinity
+
+    for (const id of Object.keys(bot.entities)) {
+      const e = bot.entities[id]
+      if (!e || e.id === me.id || e.position == null) continue
+
+      if (e.type === 'player') {
+        if (isFriendly(e.username)) continue // своих не бьём никогда
+        const expiry = ctx.recentAttackers.get(e.id)
+        if (expiry && expiry > now) {
+          const d = e.position.distanceTo(me.position)
+          if (d < 32 && d < bestScore) { best = e; bestScore = d }
+        }
+        continue
+      }
+
+      if (!isHostileEntity(e)) continue
+      const dMe = e.position.distanceTo(me.position)
+      const dOwner = ownerPos ? e.position.distanceTo(ownerPos) : Infinity
+      const d = Math.min(dMe, dOwner)
+      if (d <= cfg.guardRadius && d < bestScore) { best = e; bestScore = d }
+    }
+    return best
+  }
+
+  // ---------- атака ----------
+  let busyEquip = false
+
+  async function ensureWeapon () {
+    if (busyEquip) return
+    busyEquip = true
+    try {
+      const held = bot.heldItem
+      if (held && held.name.includes('sword')) return
+      const items = bot.inventory.items().filter((i) => i.name.includes('sword'))
+      if (!items.length) return
+      items.sort((a, b) => {
+        const ia = SWORD_PRIORITY.indexOf(a.name)
+        const ib = SWORD_PRIORITY.indexOf(b.name)
+        return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib)
+      })
+      await bot.equip(items[0], 'hand')
+    } catch (e) { /* не смог экипировать */ } finally {
+      busyEquip = false
+    }
+  }
+
+  async function maybeEat () {
+    if (bot.health > cfg.eatBelowHealth) return
+    if (Date.now() - ctx.lastEat < cfg.eatCooldownMs) return
+    ctx.lastEat = Date.now()
+    try {
+      const items = bot.inventory.items()
+      const food = items.find((i) => i.name.includes('apple') && i.name.includes('enchanted')) ||
+                   items.find((i) => i.name.includes('golden_apple')) ||
+                   items.find((i) => i.name.includes('bread') || i.name.includes('cooked'))
+      if (!food) return
+      await bot.equip(food, 'hand')
+      bot.activateItem()
+      await sleep(1800)
+      bot.deactivateItem()
+    } catch (e) { /* не смог поесть */ }
+  }
+
+  async function maybeTotem () {
+    try {
+      const off = bot.inventory.slots[45]
+      if (off) return
+      const totem = bot.inventory.items().find((i) => i.name.includes('totem'))
+      if (!totem) return
+      await bot.equip(totem, 'off-hand')
+    } catch (e) { /* не смог */ }
+  }
+
+  // Надеваем броню из инвентаря (после получения комплекта броня сама надевается)
+  const ARMOR_DESTS = [
+    { dest: 'head', slot: 5, test: (n) => n.includes('helmet') || n.endsWith('_cap') || n.includes('head') },
+    { dest: 'torso', slot: 6, test: (n) => n.includes('chestplate') || n.includes('tunic') || n.includes('chest') },
+    { dest: 'legs', slot: 7, test: (n) => n.includes('leggings') || n.includes('pants') },
+    { dest: 'feet', slot: 8, test: (n) => n.includes('boots') || n.includes('shoes') }
+  ]
+  const TIER = { leather: 1, golden: 2, gold: 2, chainmail: 3, chain: 3, iron: 4, diamond: 5, netherite: 6, turtle: 3 }
+  function armorTier (name) {
+    const n = (name || '').toLowerCase()
+    for (const k of Object.keys(TIER)) if (n.includes(k)) return TIER[k]
+    return 3
+  }
+  let busyArmor = false
+  async function maybeArmor () {
+    if (busyArmor || !bot.entity) return
+    busyArmor = true
+    try {
+      const items = bot.inventory.items()
+      for (const a of ARMOR_DESTS) {
+        const worn = bot.inventory.slots[a.slot]
+        const candidates = items.filter((i) => a.test(i.name.toLowerCase()))
+        if (!candidates.length) continue
+        candidates.sort((x, y) => armorTier(y.name) - armorTier(x.name))
+        const best = candidates[0]
+        if (!worn || armorTier(best.name) > armorTier(worn.name)) {
+          await bot.equip(best, a.dest).catch(() => {})
+        }
+      }
+    } catch (e) { /* не смог */ } finally {
+      busyArmor = false
+    }
+  }
+
+  function attackTick () {
+    if (!bot.entity) return
+    const t = ctx.target
+    if (!t) return
+    const dead = t.isValid === false || t.health <= 0 || t.position == null
+    const far = t.position && t.position.distanceTo(bot.entity.position) > 32
+    if (dead || far) { ctx.target = null; return }
+    const d = t.position.distanceTo(bot.entity.position)
+    if (d <= 4.2) {
+      ensureWeapon()
+      try {
+        bot.lookAt(t.position.offset(0, (t.height || 1) * 0.9, 0)).catch(() => {})
+        bot.attack(t)
+      } catch (e) { /* атака не удалась */ }
+    }
+    if (bot.health <= cfg.eatBelowHealth) maybeEat()
+  }
+
+  function scanTick () {
+    if (!bot.entity) return
+    // чистим устаревшие отметки
+    const now = Date.now()
+    for (const [id, exp] of ctx.recentAttackers) {
+      if (exp < now) ctx.recentAttackers.delete(id)
+    }
+    // цель может смениться (появился ближе/опаснее); не "мигаем" между равными целями
+    const candidate = pickTarget()
+    const cur = ctx.target
+    const curDead = !cur || cur.isValid === false || cur.health <= 0 || cur.position == null
+    if (candidate && (curDead || candidate === cur)) {
+      if (candidate !== cur) {
+        ctx.target = candidate
+        ctx.movementKey = '' // пересчитать цель движения
+        console.log(`[${ctx.name}] цель: ${candidate.name || candidate.username}`)
+      }
+    } else if (candidate && !curDead && cur.position) {
+      // переключаемся только если новая цель заметно ближе
+      if (candidate.position.distanceTo(bot.entity.position) + 2 < cur.position.distanceTo(bot.entity.position)) {
+        ctx.target = candidate
+        ctx.movementKey = ''
+        console.log(`[${ctx.name}] цель: ${candidate.name || candidate.username}`)
+      }
+    } else if (!candidate && !curDead && cur) {
+      if (cur.isValid === false || cur.health <= 0) ctx.target = null
+    }
+  }
+
+  // ---------- события ----------
+  bot.once('spawn', () => {
+    console.log(`[${ctx.name}] вошёл в игру (версия ${version})`)
+    const movements = new Movements(bot)
+    movements.canDig = true
+    movements.allow1by1towers = true
+    movements.allowFreeMotion = true
+    try { bot.pathfinder.setMovements(movements) } catch (e) {}
+    ctx.movementKey = ''
+
+    // Интервалы привязаны к ctx и пересоздаются при реконнекте
+    if (ctx.intervals) ctx.intervals.forEach((id) => clearInterval(id))
+    ctx.intervals = []
+    ctx.intervals.push(setInterval(() => { try { movementTick() } catch (e) {} }, 400))
+    ctx.intervals.push(setInterval(() => { try { scanTick() } catch (e) {} }, 500))
+    ctx.intervals.push(setInterval(() => { try { attackTick() } catch (e) {} }, 650))
+    ctx.intervals.push(setInterval(() => { try { maybeTotem() } catch (e) {} }, 5000))
+    ctx.intervals.push(setInterval(() => { try { maybeArmor() } catch (e) {} }, 3000))
+  })
+
+  // Запоминаем владельца, чтобы знать, куда возвращаться
+  bot.on('entityMoved', (e) => {
+    if (e && e.type === 'player' && e.username === ownerName && e.position) {
+      ctx.lastOwnerPos = e.position.clone()
+    }
+  })
+
+  // Кто-то ударил нас/владельца/другого бота -> запоминаем агрессора
+  bot.on('entityHurt', (entity) => {
+    if (!entity) return
+    const name = entity.username
+    const nameLc = name ? name.toLowerCase() : null
+    const protectedEntity = entity === bot.entity ||
+      (nameLc && (nameLc === ownerName.toLowerCase() || cfg.FRIENDLY.has(nameLc)))
+    if (!protectedEntity) return
+
+    let aggressor = null
+    let bestD = 9
+    const me = bot.entity
+    if (!me) return
+    for (const id of Object.keys(bot.entities)) {
+      const e = bot.entities[id]
+      if (!e || e.id === entity.id || e.id === me.id || e.position == null) continue
+      if (e.type === 'player') {
+        if (isFriendly(e.username)) continue // свои никогда не агрессоры
+      } else if (!isHostileEntity(e)) {
+        continue
+      }
+      const d = e.position.distanceTo(entity.position)
+      if (d < bestD) { bestD = d; aggressor = e }
+    }
+    if (aggressor) {
+      ctx.recentAttackers.set(aggressor.id, Date.now() + cfg.retaliateSeconds * 1000)
+      if (aggressor.type === 'player') {
+        console.log(`[${ctx.name}] ${aggressor.username} ударил ${name || 'нас'} - в ответ!`)
+        if (ctx.onAttacked) ctx.onAttacked(aggressor.username)
+      }
+    }
+  })
+
+  // Смерть -> респавн -> заново в очередь за бронёй
+  let deadTimer = null
+  bot.on('death', () => {
+    console.log(`[${ctx.name}] погиб`)
+    ctx.target = null
+    if (deadTimer) clearTimeout(deadTimer)
+    deadTimer = setTimeout(() => {
+      try { if (bot.health <= 0) bot.respawn() } catch (e) {}
+    }, 2500)
+  })
+
+  bot.on('respawn', () => {
+    console.log(`[${ctx.name}] респавнулся`)
+    ctx.movementKey = ''
+    ctx.needsGear = true
+    if (ctx.onRespawn) ctx.onRespawn()
+  })
+
+  // Команда владельца "Подойдите за бронёй" (сравнение без учёта регистра)
+  bot.on('chat', (username, message) => {
+    if (!username || username.toLowerCase() !== ownerName.toLowerCase()) return
+    if (cfg.gear.commandRegex.test(message)) {
+      if (ctx.onGearCommand) ctx.onGearCommand()
+    }
+  })
+
+  bot.on('kicked', (reason) => {
+    console.log(`[${ctx.name}] кикнут: ${JSON.stringify(reason)}`)
+  })
+  bot.on('error', (err) => {
+    console.log(`[${ctx.name}] ошибка: ${err.message}`)
+  })
+
+  return bot
+}
+
+module.exports = { makeBot, gearStatus, HOSTILE_MOBS }

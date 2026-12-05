@@ -1,0 +1,35 @@
+name: Minecraft Bots
+
+on:
+  workflow_dispatch:   # ручной запуск
+  schedule:
+    # каждые 5 часов - джоба живёт ~4ч50м, потом сама завершается и её перезапускает cron
+    - cron: '15 */5 * * *'
+
+concurrency:
+  group: minecraft-bots
+  cancel-in-progress: false
+
+jobs:
+  bots:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci || npm install
+
+      - name: Run bots
+        run: node index.js
+        env:
+          RUN_MINUTES: '290'
+          MC_HOST: russiarus.aternos.me
+          MC_PORT: '42731'

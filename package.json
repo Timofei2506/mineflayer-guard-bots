@@ -1,0 +1,18 @@
+{
+  "name": "mineflayer-guard-bots",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Guard bots (Mineflayer) for russiarus.aternos.me - follow owners, fight mobs, gear queue",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js",
+    "smoke": "node smoke.js"
+  },
+  "dependencies": {
+    "mineflayer": "^4.39.0",
+    "mineflayer-pathfinder": "^2.4.5"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

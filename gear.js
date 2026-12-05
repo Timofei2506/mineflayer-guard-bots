@@ -1,0 +1,225 @@
+'use strict'
+
+// Очередь за экипировкой: по команде владельца "Подойдите за бронёй"
+// боты подходят ПО ОЧЕРЕДИ, получают комплект (броня/меч/тотемы/гэплы) и отходят.
+// После смерти (respawn) бот сам становится в очередь заново.
+
+const { goals } = require('mineflayer-pathfinder')
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+// ---- Проверка комплекта ------
+// Названия предметов могут отличаться на сервере, поэтому:
+//  * броня определяется по ТИПУ предмета (шлем/нагрудник/поножи/ботинки) + надетые слоты
+//  * меч/тотем/яблоки - по гибкому совпадению id предмета
+function countItems (bot, matcher) {
+  let total = 0
+  for (const item of bot.inventory.slots) {
+    if (item && matcher(item)) total += item.count
+  }
+  return total
+}
+
+// тип брони по названию предмета: 'head' | 'torso' | 'legs' | 'feet' | null
+function armorKind (name) {
+  const n = (name || '').toLowerCase()
+  if (n.includes('helmet') || n.endsWith('_cap') || n.includes('head')) return 'head'
+  if (n.includes('chestplate') || n.includes('tunic') || n.includes('chest')) return 'torso'
+  if (n.includes('leggings') || n.includes('pants')) return 'legs'
+  if (n.includes('boots') || n.includes('shoes')) return 'feet'
+  return null
+}
+
+function gearStatus (bot, gearCfg) {
+  const all = bot.inventory.slots.filter(Boolean)
+  const kinds = new Set()
+  for (const i of all) {
+    const k = armorKind(i.name)
+    if (k) kinds.add(k)
+  }
+  const armor = kinds.size
+  const swords = countItems(bot, (i) => i.name.includes('sword'))
+  const totems = countItems(bot, (i) => i.name.includes('totem'))
+  const gapples = countItems(bot, (i) => i.name.includes('apple') && (i.name.includes('enchanted') || i.name.includes('golden')))
+  return {
+    armor,
+    swords,
+    totems,
+    gapples,
+    ok: armor >= gearCfg.armorPieces &&
+        swords >= gearCfg.swords &&
+        totems >= gearCfg.totems &&
+        gapples >= gearCfg.gapples
+  }
+}
+
+function describeStatus (s) {
+  return `броня ${s.armor}/4, меч ${s.swords}, тотемы ${s.totems}, гэплы ${s.gapples}`
+}
+
+// Позиция для отхода: 5 блоков ОТ владельца в сторону бота
+function awayPosition (bot, ownerPos) {
+  const p = bot.entity.position
+  let dx = p.x - ownerPos.x
+  let dy = p.y - ownerPos.y
+  let dz = p.z - ownerPos.z
+  const len = Math.sqrt(dx * dx + dy * dy + dz * dz)
+  if (len < 0.5) { dx = 1; dy = 0; dz = 0 }
+  const k = 5 / (len || 1)
+  return { x: ownerPos.x + dx * k, y: p.y, z: ownerPos.z + dz * k }
+}
+
+class GearService {
+  constructor (ownerName, ctxs, cfg) {
+    this.ownerName = ownerName
+    this.ctxs = ctxs // контексты ботов этой группы
+    this.cfg = cfg
+    this.queue = []
+    this.processing = false
+  }
+
+  // команда владельца - в очередь встают ВСЕ боты группы по порядку
+  // (debounce: все боты группы слышат одну команду - обрабатываем один раз)
+  triggerAll (reason) {
+    const now = Date.now()
+    if (now - (this.lastTrigger || 0) < 5000) return
+    this.lastTrigger = now
+    for (const ctx of this.ctxs) {
+      if (ctx.inGearTurn || this.queue.includes(ctx)) continue
+      if (ctx.lastGearAt && now - ctx.lastGearAt < 20000) continue // только что был у владельца
+      this.queue.push(ctx)
+    }
+    console.log(`[gear:${this.ownerName}] очередь (${reason}): ${this.queue.map((c) => c.name).join(', ') || 'пусто'}`)
+    this._process()
+  }
+
+  // один бот (например, после смерти)
+  triggerOne (ctx, reason) {
+    if (ctx.inGearTurn || this.queue.includes(ctx)) return
+    const now = Date.now()
+    if (ctx.lastGearAt && now - ctx.lastGearAt < 20000) return
+    this.queue.push(ctx)
+    console.log(`[gear:${this.ownerName}] ${ctx.name} в очередь (${reason})`)
+    this._process()
+  }
+
+  async _process () {
+    if (this.processing) return
+    this.processing = true
+    while (this.queue.length > 0) {
+      const ctx = this.queue.shift()
+      try {
+        await this._turn(ctx)
+      } catch (e) {
+        console.log(`[gear:${this.ownerName}] ошибка у ${ctx.name}: ${e.message}`)
+      }
+      await sleep(1500) // пауза между ботами
+    }
+    this.processing = false
+  }
+
+  async _turn (ctx) {
+    const bot = ctx.bot
+    if (!bot || !bot.entity) {
+      console.log(`[gear:${this.ownerName}] ${ctx.name} не в игре, пропускаю`)
+      return
+    }
+    ctx.inGearTurn = true
+    ctx.gearMode = true
+    ctx.gearPhase = 'goto'
+    ctx.lastGearAt = Date.now()
+    try {
+      bot.chat(`${ctx.name}: иду за бронёй`)
+
+      // идём к владельцу (ждём, пока он станет виден, до 30 сек)
+      let dest = null
+      const waitOwnerUntil = Date.now() + 30000
+      while (Date.now() < waitOwnerUntil && !dest) {
+        const oe = Object.values(bot.players || {}).find(
+          (p) => p && p.username && p.username.toLowerCase() === this.ownerName.toLowerCase()
+        )
+        const oeEnt = oe && oe.entity ? oe.entity : null
+        if (oeEnt && oeEnt.position) dest = oeEnt.position.clone()
+        else if (ctx.lastOwnerPos) dest = ctx.lastOwnerPos.clone()
+        else if (ctx.group && ctx.group.ownerPos) dest = ctx.group.ownerPos.clone()
+        if (!dest) await sleep(1500)
+      }
+      if (!dest) {
+        bot.chat(`${ctx.name}: не вижу владельца, пропускаю`)
+        return
+      }
+      await bot.pathfinder.goto(new goals.GoalNear(dest.x, dest.y, dest.z, 2.5)).catch(() => {})
+
+      // стоим и ждём, пока владелец выдаст комплект; сами подбираем брошенное
+      ctx.gearPhase = 'wait'
+      const deadline = Date.now() + this.cfg.gear.timeoutSeconds * 1000
+      let status = gearStatus(bot, this.cfg.gear)
+      while (Date.now() < deadline && !status.ok) {
+        // 1) подобрать брошенные рядом предметы
+        try {
+          let drop = null
+          let bestD = 6
+          for (const e of Object.values(bot.entities)) {
+            if (!e || !e.position || e === bot.entity) continue
+            const n = (e.name || '').toLowerCase()
+            if (n !== 'item' && n !== 'item_stack') continue
+            const d = e.position.distanceTo(bot.entity.position)
+            if (d < bestD) { bestD = d; drop = e }
+          }
+          if (drop && drop.position) {
+            const p = drop.position
+            await Promise.race([
+              bot.pathfinder.goto(new goals.GoalNear(p.x, p.y, p.z, 0.3)),
+              sleep(2500)
+            ]).catch(() => {})
+          }
+        } catch (e) { /* не удалось подойти к предмету */ }
+
+        // 2) если владелец отошёл - подтянуться к нему
+        try {
+          const oe = Object.values(bot.players || {}).find(
+            (p) => p && p.username && p.username.toLowerCase() === this.ownerName.toLowerCase()
+          )
+          const oeEnt = oe && oe.entity ? oe.entity : null
+          if (oeEnt && oeEnt.position && oeEnt.position.distanceTo(bot.entity.position) > 4) {
+            const q = oeEnt.position
+            await Promise.race([
+              bot.pathfinder.goto(new goals.GoalNear(q.x, q.y, q.z, 2.5)),
+              sleep(2500)
+            ]).catch(() => {})
+          }
+        } catch (e) { /* не удалось догнать владельца */ }
+
+        await sleep(800)
+        status = gearStatus(bot, this.cfg.gear)
+      }
+
+      if (status.ok) {
+        bot.chat(`${ctx.name}: экипирован! (${describeStatus(status)})`)
+      } else {
+        bot.chat(`${ctx.name}: не получил полный комплект (${describeStatus(status)}), уступаю очередь`)
+      }
+
+      // отходим, чтобы подошёл следующий
+      ctx.gearPhase = 'leave'
+      const oe2 = Object.values(bot.players || {}).find(
+        (p) => p && p.username && p.username.toLowerCase() === this.ownerName.toLowerCase()
+      )
+      const oeEnt2 = oe2 && oe2.entity ? oe2.entity : null
+      const from = oeEnt2 && oeEnt2.position ? oeEnt2.position : dest
+      const away = awayPosition(bot, from)
+      await bot.pathfinder.goto(new goals.GoalNear(away.x, away.y, away.z, 1.5)).catch(() => {})
+    } finally {
+      ctx.gearMode = false
+      ctx.gearPhase = null
+      ctx.inGearTurn = false
+      try {
+        ctx.needsGear = !gearStatus(bot, this.cfg.gear).ok
+      } catch (e) {
+        ctx.needsGear = true // бот выпал из игры - пусть возьмёт комплект заново
+      }
+    }
+  }
+}
+
+module.exports = { GearService, gearStatus }
