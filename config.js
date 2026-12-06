@@ -20,6 +20,7 @@ for (const o of owners) {
   for (const b of o.bots) FRIENDLY.add(b.toLowerCase())
 }
 FRIENDLY.add('dianka') // AFK-бот - не трогать
+FRIENDLY.add('xbb') // бот-добытчик - не трогать
 
 const cfg = {
   // ---- Сервер ----
