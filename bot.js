@@ -279,9 +279,15 @@ function makeBot (ctx, cfg, version) {
       }
     }
     if (ctx.gearMode) {
-      // во время очереди за бронёй цели ставит gear.js
-      ctx.movementKey = ''
-      return
+      // очередь за бронёй НИКОГДА не важнее боя: есть цель - драться, броня подождёт
+      const t = ctx.target
+      if (t && t.health > 0 && t.isValid !== false && t.position) {
+        ctx.abortGear = true
+        ctx.fightTarget = null // переустановить цель движения (gear.js мог её сбросить)
+      } else {
+        ctx.movementKey = ''
+        return
+      }
     }
     const t = ctx.target
     if (t && t.position && t.isValid !== false && t.health > 0) {

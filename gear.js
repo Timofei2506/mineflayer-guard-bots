@@ -41,6 +41,17 @@ function armorKind (name) {
   return null
 }
 
+function inCombat (ctx) {
+  // бой/угроза: есть живая цель или свежие агрессоры
+  const t = ctx.target
+  if (t && t.health > 0 && t.isValid !== false && t.position) return true
+  const ra = ctx.recentAttackers
+  if (ra && ra.size) {
+    for (const until of ra.values()) if (until > Date.now()) return true
+  }
+  return false
+}
+
 function gearStatus (bot, gearCfg) {
   const all = bot.inventory.slots.filter(Boolean)
   const kinds = new Set()
@@ -92,6 +103,7 @@ class GearService {
     for (const ctx of this.ctxs) {
       if (ctx.inGearTurn || this.queue.includes(ctx)) continue
       if (ctx.lastGearAt && now - ctx.lastGearAt < 20000) continue // только что был у владельца
+      ctx.gearReason = reason
       this.queue.push(ctx)
     }
     console.log(`[gear:${this.ownerName}] очередь (${reason}): ${this.queue.map((c) => c.name).join(', ') || 'пусто'}`)
@@ -103,6 +115,13 @@ class GearService {
     if (ctx.inGearTurn || this.queue.includes(ctx)) return
     const now = Date.now()
     if (ctx.lastGearAt && now - ctx.lastGearAt < 20000) return
+    // бой важнее брони: пока сражаемся - за бронёй не идём, вернёмся позже
+    if (inCombat(ctx)) {
+      console.log(`[gear:${this.ownerName}] ${ctx.name}: идёт бой - за бронёй позже (${reason})`)
+      setTimeout(() => this.triggerOne(ctx, reason), 25000)
+      return
+    }
+    ctx.gearReason = reason
     this.queue.push(ctx)
     console.log(`[gear:${this.ownerName}] ${ctx.name} в очередь (${reason})`)
     this._process()
@@ -140,14 +159,31 @@ class GearService {
     ctx.gearMode = true
     ctx.gearPhase = 'goto'
     ctx.lastGearAt = Date.now()
+    ctx.abortGear = false
     if (ctx.group) ctx.group.gearActive = ctx // только этот бот подходит, остальные отошли
     try {
+      // уже боеготов (броня + меч есть) - не отвлекаемся, кроме прямой команды владельца
+      if (ctx.gearReason !== 'команда владельца') {
+        const st = gearStatus(bot, this.cfg.gear)
+        if (st.armor >= this.cfg.gear.armorPieces && st.swords >= this.cfg.gear.swords) {
+          console.log(`[gear:${this.ownerName}] ${ctx.name} уже экипирован - за бронёй не иду`)
+          return
+        }
+      }
+      if (ctx.abortGear || inCombat(ctx)) {
+        bot.chat(`${ctx.name}: бой - за бронёй позже!`)
+        return
+      }
       bot.chat(`${ctx.name}: иду за бронёй`)
 
       // идём к владельцу (ждём, пока он станет виден, до 30 сек)
       let dest = null
       const waitOwnerUntil = Date.now() + 30000
       while (Date.now() < waitOwnerUntil && !dest) {
+        if (ctx.abortGear || inCombat(ctx)) {
+          bot.chat(`${ctx.name}: бой - прерываю очередь за бронёй!`)
+          return
+        }
         const oe = Object.values(bot.players || {}).find(
           (p) => p && p.username && p.username.toLowerCase() === this.ownerName.toLowerCase()
         )
@@ -168,6 +204,11 @@ class GearService {
       const deadline = Date.now() + this.cfg.gear.timeoutSeconds * 1000
       let status = gearStatus(bot, this.cfg.gear)
       while (Date.now() < deadline && !status.ok) {
+        // бой/угроза - СРАЗУ уходим драться, броня подождёт (finally почистит состояние)
+        if (ctx.abortGear || inCombat(ctx)) {
+          bot.chat(`${ctx.name}: бой - прерываю очередь за бронёй!`)
+          return
+        }
         // 1) подобрать брошенные рядом предметы
         try {
           let drop = null
@@ -209,6 +250,7 @@ class GearService {
 
       // отходим на ДАЛЬНЕЕ кольцо (как и все, кто ждёт очереди), чтобы подошёл следующий
       ctx.gearPhase = 'leave'
+      if (ctx.abortGear || inCombat(ctx)) return // в бой - без отхода
       const oe2 = Object.values(bot.players || {}).find(
         (p) => p && p.username && p.username.toLowerCase() === this.ownerName.toLowerCase()
       )
