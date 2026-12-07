@@ -5,9 +5,8 @@
 const owners = [
   {
     name: 'EHOT_EHOTbI4', // владелец (тот, кто заказал)
-    // последние 5 - новобранцы (aruarin, gerslovely, ohdeeen, SW4RTXXX, Lastress);
-    // остальные 15 пришлёт позже - дописать сюда же
-    bots: ['Glitch_tkk', 'TommyXpro11', 'Ozixen', 'x3zK', 'dxrklul', 'noluos', 'aruarin', 'gerslovely', 'ohdeeen', 'SW4RTXXX', 'Lastress']
+    // новобранцы (19) - остальные имена выше в recruits
+    bots: ['Glitch_tkk', 'TommyXpro11', 'Ozixen', 'x3zK', 'dxrklul', 'noluos', 'aruarin', 'gerslovely', 'ohdeeen', 'SW4RTXXX', 'Lastress', 'gshocker', 'HOBEKC', 'javontex8', 'Real_Stick', 'overfeed', 'pvow', 'Cept', 'Mazielx', 'Mentiste', 'nood_ing', 'zypern', 'Syqk_', 'Wreeperr', 'kanthall']
   },
   {
     name: 'EHOTbI4_03rus', // друг
@@ -16,7 +15,8 @@ const owners = [
 ]
 
 // Новобранцы: им первый бот выдаёт бог-комплект, опку и тп к основным
-const recruits = ['aruarin', 'gerslovely', 'ohdeeen', 'SW4RTXXX', 'Lastress']
+// (Lastress был в обоих списках - учтён один раз; "nood ing" с пробелом = nood_ing)
+const recruits = ['aruarin', 'gerslovely', 'ohdeeen', 'SW4RTXXX', 'Lastress', 'gshocker', 'HOBEKC', 'javontex8', 'Real_Stick', 'overfeed', 'pvow', 'Cept', 'Mazielx', 'Mentiste', 'nood_ing', 'zypern', 'Syqk_', 'Wreeperr', 'kanthall']
 
 // Все дружественные ники (владельцы + все боты) - их НЕ атаковать и не защищать друг от друга
 const FRIENDLY = new Set()
@@ -71,7 +71,7 @@ const cfg = {
   // Джоба на GHA живёт максимум 6 часов - выходим чуть раньше, чтобы cron перезапустил
   runMinutes: parseInt(process.env.RUN_MINUTES || '290', 10),
   reconnectDelayMs: 20000,   // + случайность 0-15 сек (чтобы не толпиться при реконнекте)
-  loginStaggerMs: 6000       // Paper троттлит подключения с одного IP (1 логин / ~4 сек)
+  loginStaggerMs: 8000       // Paper троттлит подключения с одного IP (1 логин / ~4 сек)
 }
 
 module.exports = cfg

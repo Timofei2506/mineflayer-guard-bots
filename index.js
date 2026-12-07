@@ -75,6 +75,15 @@ async function main () {
   // ---------- запуск с переподключением ----------
   function startBot (ctx) {
     if (shuttingDown.value) return
+    // СТАРОГО бота убиваем ДО нового входа - иначе двойной вход
+    // ("You logged in from another location") и бесконечные перезаходы
+    if (ctx.currentBot) {
+      const old = ctx.currentBot
+      ctx.currentBot = null
+      try { old.removeAllListeners('end') } catch (e) {}
+      try { old.quit('reconnect') } catch (e) {}
+      try { if (old._client) old._client.end() } catch (e) {}
+    }
     let bot
     try {
       bot = makeBot(ctx, cfg, version)
@@ -83,23 +92,26 @@ async function main () {
       scheduleRestart(ctx)
       return
     }
+    ctx.currentBot = bot
 
     bot.on('end', (reason) => {
+      if (ctx.currentBot !== bot) return // старый/зомби-бот - игнорируем
+      ctx.currentBot = null
       console.log(`[${ctx.name}] отключился (${String(reason)})`)
       scheduleRestart(ctx)
     })
-    // ошибка соединения тоже должна перезапускать (иначе бот зависает навсегда)
+    // ошибка соединения тоже перезапускает (иначе бот зависает навсегда)
     bot.on('error', (err) => {
       console.log(`[${ctx.name}] ошибка: ${err.message}`)
-      scheduleRestart(ctx)
+      if (ctx.currentBot === bot && !bot.entity) scheduleRestart(ctx)
     })
-    // Watchdog: не вошёл в игру за 90 секунд (зависший логин) - перезапуск
+    // Watchdog: не вошёл в игру за 150 секунд (зависший логин) - перезапуск
     const watchdog = setTimeout(() => {
-      if (!bot.entity) {
-        console.log(`[${ctx.name}] не вошёл за 90 сек - перезапуск`)
+      if (ctx.currentBot === bot && !bot.entity) {
+        console.log(`[${ctx.name}] не вошёл за 150 сек - перезапуск`)
         scheduleRestart(ctx)
       }
-    }, 90000)
+    }, 150000)
     bot.once('spawn', () => clearTimeout(watchdog))
   }
 
