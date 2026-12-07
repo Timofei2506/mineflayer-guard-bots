@@ -540,30 +540,90 @@ function makeBot (ctx, cfg, version) {
     }
   })
 
-  // Полная очистка инвентаря + топовый алмазный комплект (работает, у ботов есть op)
+  // Полная очистка инвентаря + БОГ-комплект: незерит, ВСЕ зачары 10 уровня (работает, у ботов есть op)
   async function giveTopOutfit () {
     const n = bot.username
     try {
       bot.chat(`/clear ${n}`)
       await sleep(1200)
       const ench = (e) => `[enchantments={${e}}]`
-      bot.chat(`/give ${n} diamond_helmet${ench('protection:4,unbreaking:3,mending:1,thorns:3,aqua_affinity:1,respiration:3')} 1`)
+      bot.chat(`/give ${n} netherite_helmet${ench('protection:10,fire_protection:10,blast_protection:10,projectile_protection:10,thorns:10,unbreaking:10,mending:10,respiration:10,aqua_affinity:10')} 1`)
       await sleep(500)
-      bot.chat(`/give ${n} netherite_chestplate${ench('protection:4,unbreaking:3,mending:1,thorns:3')} 1`)
+      bot.chat(`/give ${n} netherite_chestplate${ench('protection:10,fire_protection:10,blast_protection:10,projectile_protection:10,thorns:10,unbreaking:10,mending:10')} 1`)
       await sleep(500)
-      bot.chat(`/give ${n} netherite_leggings${ench('protection:4,unbreaking:3,mending:1,thorns:3')} 1`)
+      bot.chat(`/give ${n} netherite_leggings${ench('protection:10,fire_protection:10,blast_protection:10,projectile_protection:10,thorns:10,unbreaking:10,mending:10,swift_sneak:10')} 1`)
       await sleep(500)
-      bot.chat(`/give ${n} diamond_boots${ench('protection:4,unbreaking:3,mending:1,thorns:3,feather_falling:4,depth_strider:3')} 1`)
+      bot.chat(`/give ${n} netherite_boots${ench('protection:10,fire_protection:10,blast_protection:10,projectile_protection:10,thorns:10,unbreaking:10,mending:10,feather_falling:10,depth_strider:10,frost_walker:10,soul_speed:10')} 1`)
       await sleep(500)
-      bot.chat(`/give ${n} netherite_sword${ench('sharpness:5,unbreaking:3,mending:1,looting:3,fire_aspect:2,sweeping_edge:3')} 1`)
+      bot.chat(`/give ${n} netherite_sword${ench('sharpness:10,smite:10,bane_of_arthropods:10,knockback:10,fire_aspect:10,looting:10,sweeping_edge:10,unbreaking:10,mending:10')} 1`)
       await sleep(500)
       bot.chat(`/give ${n} totem_of_undying 4`)
       await sleep(500)
       bot.chat(`/give ${n} enchanted_golden_apple 64`)
-      console.log(`[${ctx.name}] выдан топовый комплект (меч незерит, броня незерит+алмаз)`)
+      console.log(`[${ctx.name}] выдан БОГ-комплект (незерит, все зачары 10 уровня)`)
       setTimeout(() => { maybeArmor().then(() => maybeTotem()).then(() => maybeSword()) }, 1500)
     } catch (e) { /* не смог */ }
   }
+
+  // Выдать бог-комплект ДРУГОМУ игроку (хозяину/новобранцу) - без /clear, просто /give
+  async function giveGodSetTo (nick) {
+    try {
+      const ench = (e) => `[enchantments={${e}}]`
+      bot.chat(`/give ${nick} netherite_helmet${ench('protection:10,fire_protection:10,blast_protection:10,projectile_protection:10,thorns:10,unbreaking:10,mending:10,respiration:10,aqua_affinity:10')} 1`)
+      await sleep(500)
+      bot.chat(`/give ${nick} netherite_chestplate${ench('protection:10,fire_protection:10,blast_protection:10,projectile_protection:10,thorns:10,unbreaking:10,mending:10')} 1`)
+      await sleep(500)
+      bot.chat(`/give ${nick} netherite_leggings${ench('protection:10,fire_protection:10,blast_protection:10,projectile_protection:10,thorns:10,unbreaking:10,mending:10,swift_sneak:10')} 1`)
+      await sleep(500)
+      bot.chat(`/give ${nick} netherite_boots${ench('protection:10,fire_protection:10,blast_protection:10,projectile_protection:10,thorns:10,unbreaking:10,mending:10,feather_falling:10,depth_strider:10,frost_walker:10,soul_speed:10')} 1`)
+      await sleep(500)
+      bot.chat(`/give ${nick} netherite_sword${ench('sharpness:10,smite:10,bane_of_arthropods:10,knockback:10,fire_aspect:10,looting:10,sweeping_edge:10,unbreaking:10,mending:10')} 1`)
+      await sleep(500)
+      bot.chat(`/give ${nick} totem_of_undying 2`)
+      console.log(`[${ctx.name}] выдал бог-комплект для ${nick}`)
+    } catch (e) { /* не смог */ }
+  }
+
+  // Квартирмейстер: ПЕРВЫЙ бот встречает новобранцев - выдаёт комплект, опку и тп к основным
+  const isQuartermaster = !!(cfg.owners && cfg.owners[0] && cfg.owners[0].bots[0] === bot.username)
+  const issuedKit = new Set()
+  async function welcomeRecruit (nick) {
+    if (!isQuartermaster || issuedKit.has(nick.toLowerCase())) return
+    issuedKit.add(nick.toLowerCase())
+    await sleep(2000)
+    await giveGodSetTo(nick)          // бог-сет
+    await sleep(1200)
+    bot.chat(`/op ${nick}`)           // опка через бота
+    await sleep(1200)
+    bot.chat(`/tp ${nick} ${bot.username}`) // тп к основным ботам
+    bot.chat(`${nick} принят в отряд!`)
+  }
+  bot.on('playerJoined', (player) => {
+    const name = player && player.username ? player.username.toLowerCase() : ''
+    if (!name) return
+    if (cfg.recruits && cfg.recruits.some((r) => r.toLowerCase() === name)) {
+      welcomeRecruit(player.username)
+    }
+    // хозяину - свой бог-сет (раз за запуск)
+    if (isQuartermaster && cfg.owners[0].name.toLowerCase() === name && !issuedKit.has('owner-set')) {
+      issuedKit.add('owner-set')
+      setTimeout(() => { giveGodSetTo(player.username) }, 3000)
+    }
+  })
+  // уже онлайн при заходе бота
+  bot.once('spawn', () => {
+    if (!isQuartermaster) return
+    setTimeout(() => {
+      for (const p of Object.values(bot.players || {})) {
+        const name = p && p.username ? p.username.toLowerCase() : ''
+        if (cfg.recruits && cfg.recruits.some((r) => r.toLowerCase() === name)) welcomeRecruit(p.username)
+        if (cfg.owners[0].name.toLowerCase() === name && !issuedKit.has('owner-set')) {
+          issuedKit.add('owner-set')
+          giveGodSetTo(p.username)
+        }
+      }
+    }, 6000)
+  })
 
   // Запоминаем владельца, чтобы знать, куда возвращаться
   bot.on('entityMoved', (e) => {
@@ -646,7 +706,7 @@ function makeBot (ctx, cfg, version) {
       if (ctx.onGearCommand) ctx.onGearCommand()
       return
     }
-    if (/(^|\s)(тп|tp)(\s+рабы?)?\s*$/u.test(msg) || /тп\s*рабы?/u.test(msg) || /телепорт/u.test(msg)) {
+    if (/(^|\s)(тп|tp)(\s+рабы?)?\s*$/u.test(msg) || /тп\s*рабы?/u.test(msg) || /телепорт(?!\s*(рекрут|новичк|их))/u.test(msg)) {
       ctx.frozen = false
       if (ctx.onTeleportCommand) ctx.onTeleportCommand()
       return
@@ -659,6 +719,23 @@ function makeBot (ctx, cfg, version) {
     if (/разойдитесь|разойдись|вольно|рассредоточьтесь|к барьеру/.test(msg)) {
       ctx.frozen = false
       if (ctx.onFormCommand) ctx.onFormCommand(false)
+      return
+    }
+    if (/выдай\s+мне\s+(сет|комплект)|мне\s+(бог|топ|незер)\s*(сет|комплект)?/.test(msg)) {
+      giveGodSetTo(ownerName)
+      bot.chat('Выдаю бог-сет!')
+      return
+    }
+    if (/выдай\s+опку|дай\s+опку|опку\s+(выдай|всем|новичкам)|оп\s+новичкам/.test(msg)) {
+      const list = cfg.recruits || []
+      list.forEach((r, i) => setTimeout(() => { bot.chat(`/op ${r}`) }, i * 500))
+      bot.chat(`Выдаю опку ${list.length} новичкам!`)
+      return
+    }
+    if (/тпни\s+их|тепни\s+их|тп\s+(рекрутов|новичков|их)|телепорт\s+(рекрутов|новичков|их)|тп\s+всех\s+к\s+ботам/.test(msg)) {
+      const list = cfg.recruits || []
+      list.forEach((r, i) => setTimeout(() => { bot.chat(`/tp ${r} ${bot.username}`) }, i * 500))
+      bot.chat(`Тпну ${list.length} новичков к основным!`)
       return
     }
     if (/выдай\s+комплект|новый\s+комплект|топовый\s+комплект|экипируйся|снаряди/.test(msg)) {

@@ -5,13 +5,18 @@
 const owners = [
   {
     name: 'EHOT_EHOTbI4', // владелец (тот, кто заказал)
-    bots: ['Glitch_tkk', 'TommyXpro11', 'Ozixen', 'x3zK', 'dxrklul', 'noluos']
+    // последние 5 - новобранцы (aruarin, gerslovely, ohdeeen, SW4RTXXX, Lastress);
+    // остальные 15 пришлёт позже - дописать сюда же
+    bots: ['Glitch_tkk', 'TommyXpro11', 'Ozixen', 'x3zK', 'dxrklul', 'noluos', 'aruarin', 'gerslovely', 'ohdeeen', 'SW4RTXXX', 'Lastress']
   },
   {
     name: 'EHOTbI4_03rus', // друг
     bots: ['KO4ST', 'Vov0o']
   }
 ]
+
+// Новобранцы: им первый бот выдаёт бог-комплект, опку и тп к основным
+const recruits = ['aruarin', 'gerslovely', 'ohdeeen', 'SW4RTXXX', 'Lastress']
 
 // Все дружественные ники (владельцы + все боты) - их НЕ атаковать и не защищать друг от друга
 const FRIENDLY = new Set()
@@ -31,6 +36,7 @@ const cfg = {
 
   // ---- Кто за кем ходит ----
   owners,
+  recruits,
   FRIENDLY,
 
   // ---- Поведение ----
@@ -59,7 +65,7 @@ const cfg = {
   // ---- Выживание ----
   eatBelowHealth: 14,    // есть гэпл, если хп <= 14
   eatCooldownMs: 10000,
-  outfitSetup: false,     // РАЗОВО: при заходе бот сам очистит инвентарь и выдаст топовый комплект (нужен op)
+  outfitSetup: true,      // при заходе бот сам очистит инвентарь и выдаст бог-комплект (нужен op)
 
   // ---- GitHub Actions ----
   // Джоба на GHA живёт максимум 6 часов - выходим чуть раньше, чтобы cron перезапустил
