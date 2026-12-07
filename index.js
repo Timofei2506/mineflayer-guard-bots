@@ -98,7 +98,7 @@ async function main () {
       if (ctx.currentBot !== bot) return // старый/зомби-бот - игнорируем
       ctx.currentBot = null
       console.log(`[${ctx.name}] отключился (${String(reason)})`)
-      scheduleRestart(ctx)
+      scheduleRestart(ctx, String(reason))
     })
     // ошибка соединения тоже перезапускает (иначе бот зависает навсегда)
     bot.on('error', (err) => {
@@ -115,11 +115,13 @@ async function main () {
     bot.once('spawn', () => clearTimeout(watchdog))
   }
 
-  function scheduleRestart (ctx) {
+  function scheduleRestart (ctx, reason) {
     if (shuttingDown.value || ctx.restarting) return
     ctx.restarting = true
     // случайная задержка - чтобы боты не переподключались одновременно (Paper connection throttle)
-    const delay = 30000 + Math.floor(Math.random() * 45000)
+    let delay = 30000 + Math.floor(Math.random() * 45000)
+    // "You logged in from another location" - значит кто-то ещё с этим ником: ждём ДОЛЬШЕ
+    if (reason && /another location|logged in/i.test(reason)) delay += 90000
     console.log(`[${ctx.name}] переподключение через ${Math.round(delay / 1000)} сек...`)
     setTimeout(() => {
       ctx.restarting = false

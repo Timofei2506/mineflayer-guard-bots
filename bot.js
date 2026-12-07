@@ -123,17 +123,23 @@ function makeBot (ctx, cfg, version) {
     return { x: base.x + radius * Math.cos(a), y: base.y, z: base.z + radius * Math.sin(a) }
   }
 
-  // Ряд ("Стройся"): линия перед владельцем поперёк его взгляда
+  // Ряд ("Стройся"): шеренги перед владельцем поперёк его взгляда.
+  // Максимум maxPerRow в шеренге - иначе с 27 ботами ряд уходит на 20+ блоков в стороны.
+  // Задние шеренги выстраиваются ПОЗАДИ передней, шаг 2.2 блока вглубь.
   function rowTargetPos () {
     const g = ctx.group
     const base = (g && g.ownerPos) || ctx.lastOwnerPos
     if (!base) return null
     const yaw = (g && g.formYaw != null) ? g.formYaw : 0
     const n = (g && g.rowCount) || 1
-    const k = (ctx.slotIndex || 0) - (n - 1) / 2
+    const per = Math.min(cfg.formation.maxPerRow || 9, n)
+    const rowIdx = Math.floor((ctx.slotIndex || 0) / per)
+    const col = (ctx.slotIndex || 0) % per
+    const inRow = Math.min(per, n - rowIdx * per)
+    const k = col - (inRow - 1) / 2
     const fx = -Math.sin(yaw); const fz = Math.cos(yaw) // вперёд по взгляду владельца
     const rx = -Math.cos(yaw); const rz = -Math.sin(yaw) // вправо
-    const d = cfg.formation.rowDistance
+    const d = cfg.formation.rowDistance + rowIdx * 2.2
     const s = cfg.formation.rowSpacing
     return { x: base.x + fx * d + rx * k * s, y: base.y, z: base.z + fz * d + rz * k * s }
   }
@@ -301,6 +307,12 @@ function makeBot (ctx, cfg, version) {
       return
     }
     ctx.fightTarget = null
+    // ПОВОДОК: уплыл слишком далеко от владельца - срочно возвращаемся
+    const ownerPos = (ctx.group && ctx.group.ownerPos) || ctx.lastOwnerPos
+    if (ownerPos && bot.entity.position.distanceTo(ownerPos) > (cfg.formation.leash || 15)) {
+      ctx.goalPos = null
+      ctx.movementKey = '' // сброс анти-сброса - надо идти СЕЙЧАС
+    }
     // идёт выдача брони: пока очередь не моя - стоим ДАЛЕКО (чтобы комплект падал тому, кто подошёл)
     const busy = ctx.group && ctx.group.gearBusy
     const active = ctx.group && ctx.group.gearActive
@@ -526,12 +538,13 @@ function makeBot (ctx, cfg, version) {
     // Интервалы привязаны к ctx и пересоздаются при реконнекте
     if (ctx.intervals) ctx.intervals.forEach((id) => clearInterval(id))
     ctx.intervals = []
-    ctx.intervals.push(setInterval(() => { try { movementTick() } catch (e) { console.log(`[${ctx.name}] ошибка движения: ${e.message}`) } }, 400))
-    ctx.intervals.push(setInterval(() => { try { scanTick() } catch (e) {} }, 500))
-    ctx.intervals.push(setInterval(() => { try { attackTick() } catch (e) {} }, 650))
-    ctx.intervals.push(setInterval(() => { try { maybeTotem() } catch (e) {} }, 2000))
-    ctx.intervals.push(setInterval(() => { try { maybeArmor() } catch (e) {} }, 3000))
-    ctx.intervals.push(setInterval(() => { try { maybeSword() } catch (e) {} }, 2500))
+    // Тики разгружены: 27 ботов в одном процессе очень прожорливы
+    ctx.intervals.push(setInterval(() => { try { movementTick() } catch (e) { console.log(`[${ctx.name}] ошибка движения: ${e.message}`) } }, 900))
+    ctx.intervals.push(setInterval(() => { try { scanTick() } catch (e) {} }, 1200))
+    ctx.intervals.push(setInterval(() => { try { attackTick() } catch (e) {} }, 1100))
+    ctx.intervals.push(setInterval(() => { try { maybeTotem() } catch (e) {} }, 4000))
+    ctx.intervals.push(setInterval(() => { try { maybeArmor() } catch (e) {} }, 6000))
+    ctx.intervals.push(setInterval(() => { try { maybeSword() } catch (e) {} }, 5000))
 
     // Разовая выдача топового комплекта через опку ботов (/clear + /give)
     if (cfg.outfitSetup && !ctx.outfitDone) {
