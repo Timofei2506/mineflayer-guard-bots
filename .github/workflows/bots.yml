@@ -33,3 +33,4 @@ jobs:
           RUN_MINUTES: '290'
           MC_HOST: russiarus.aternos.me
           MC_PORT: '42731'
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}

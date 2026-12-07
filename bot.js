@@ -697,12 +697,79 @@ function makeBot (ctx, cfg, version) {
   })
 
   // Команды владельца (сравнение без учёта регистра)
+  // ---------- ИИ (Groq): бойцы отвечают на вопросы ----------
+  async function groqCall (question, botName, model) {
+    const res = await fetch('https://api.groq.com/openai/v1/chat/completions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cfg.groqKey}` },
+      body: JSON.stringify({
+        model,
+        max_tokens: 400,
+        temperature: 0.85,
+        messages: [
+          {
+            role: 'system',
+            content: `Ты - боец отряда "Войны" в Minecraft по имени ${botName}. Вы - верные воины хозяина EHOT_EHOTbI4, дерзкие, весёлые, дружные. Отвечай ПО-РУССКИ, коротко (одно-два предложения, до 90 символов), как боец в игровом чате. Без мата и оскорблений.`
+          },
+          { role: 'user', content: question }
+        ]
+      })
+    })
+    if (!res.ok) throw new Error(`groq ${res.status}`)
+    const data = await res.json()
+    const text = (data.choices && data.choices[0] && data.choices[0].message && data.choices[0].message.content) || ''
+    return text.trim().slice(0, 160) || null
+  }
+
+  async function groqAnswer (question, botName) {
+    if (!cfg.groqKey) return null
+    try {
+      return await groqCall(question, botName, 'openai/gpt-oss-120b')
+    } catch (e) {
+      try {
+        return await groqCall(question, botName, 'qwen/qwen3.8-27b')
+      } catch (e2) {
+        console.log(`[${ctx.name}] groq: ${e2.message}`)
+        return null
+      }
+    }
+  }
+
+  // На вопрос отвечают по очереди ТРИ бойца (детерминированно, одинаково у всех)
+  async function maybeAIAnswer (question) {
+    const g = ctx.group
+    const size = (g && g.rowCount) || 8
+    let h = 0
+    for (const ch of question) h = (h * 31 + ch.charCodeAt(0)) >>> 0
+    const picks = [h % size, (h + 7) % size, (h + 13) % size]
+    const rank = picks.indexOf(ctx.slotIndex || 0)
+    if (rank === -1) return
+    if (Date.now() - (ctx.lastAIAt || 0) < 15000) return // не спамим
+    ctx.lastAIAt = Date.now()
+    setTimeout(async () => {
+      try {
+        const answer = await groqAnswer(question, ctx.name)
+        if (answer) bot.chat(`${ctx.name}: ${answer}`)
+      } catch (e) { /* молчим */ }
+    }, 800 + rank * 4500)
+  }
+
   bot.on('chat', (username, message) => {
     const un = (username || '').toLowerCase()
+    const raw = (message || '').toLowerCase().trim()
+    // откликаемся ТОЛЬКО на позывной "войны"
+    if (!/^войны(\s|,|!|\?|$)/u.test(raw)) return
+    const msg = raw.replace(/^войны[\s,!.—-]+/u, '').trim()
+
+    // ИИ-вопрос: "войны, вы готовы?" / "войны, как думаете, на кого нападём?" - отвечает любой игрок
+    if (/\?/.test(raw) || /(^|\s)(готовы?|думае(те|шь)|на кого|что думае|как думае|как вам|почему|зачем|когда|сколько|кто|что|как|где)\b/u.test(msg)) {
+      maybeAIAnswer(raw)
+      return
+    }
+
     const fromMyOwner = un === ownerName.toLowerCase()
     // командовать ботом может ТОЛЬКО его владелец (не оба владельца, а именно свой)
     if (!fromMyOwner) return
-    const msg = message.toLowerCase().trim()
     // "стойте/стоп" - встать на месте; "иди/двигайтесь" - снова следовать
     if (/(^|\s)(стоп|стой|стойте|замирай|замирайте|замри|замрите|фриз|stop)(\s|$)/u.test(msg)) {
       ctx.frozen = true
@@ -724,7 +791,7 @@ function makeBot (ctx, cfg, version) {
       if (ctx.onTeleportCommand) ctx.onTeleportCommand()
       return
     }
-    if (/постройся|стройся|формация|вокруг меня/.test(msg)) {
+    if (/постройся|стройся|стройтесь|формация|вокруг меня/.test(msg)) {
       ctx.frozen = false
       if (ctx.onFormCommand) ctx.onFormCommand(true)
       return
