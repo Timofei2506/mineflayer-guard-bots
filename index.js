@@ -35,6 +35,7 @@ async function main () {
       gearPhase: null
     }))
     const gearService = new GearService(owner.name, ctxs, cfg)
+    group.ctxs = ctxs // чтобы боты видели, кто ещё в группе (ИИ-ответчики)
 
     for (const ctx of ctxs) {
       ctx.onGearCommand = () => {

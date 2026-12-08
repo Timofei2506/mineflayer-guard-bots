@@ -538,6 +538,7 @@ function makeBot (ctx, cfg, version) {
     // Интервалы привязаны к ctx и пересоздаются при реконнекте
     if (ctx.intervals) ctx.intervals.forEach((id) => clearInterval(id))
     ctx.intervals = []
+    console.log(`[${ctx.name}] groq: ${cfg.groqKey ? 'ключ найден' : 'КЛЮЧ НЕ НАЙДЕН - ИИ на заготовках'}`)
     // Тики разгружены: 27 ботов в одном процессе очень прожорливы
     ctx.intervals.push(setInterval(() => { try { movementTick() } catch (e) { console.log(`[${ctx.name}] ошибка движения: ${e.message}`) } }, 900))
     ctx.intervals.push(setInterval(() => { try { scanTick() } catch (e) {} }, 1200))
@@ -553,27 +554,22 @@ function makeBot (ctx, cfg, version) {
     }
   })
 
-  // Полная очистка инвентаря + БОГ-комплект: незерит, ВСЕ зачары 10 уровня (работает, у ботов есть op)
+  // Выдача комплекта БЕЗ /clear: снаряга НЕ пропадает после перезаходов!
+  // Только додаём недостающее (после смерти или новичку без брони).
   async function giveTopOutfit () {
     const n = bot.username
     try {
-      bot.chat(`/clear ${n}`)
-      await sleep(1200)
+      const items = bot.inventory.items()
+      const has = (word) => items.some((i) => i.name.includes(word))
       const ench = (e) => `[enchantments={${e}}]`
-      bot.chat(`/give ${n} netherite_helmet${ench('protection:10,fire_protection:10,blast_protection:10,projectile_protection:10,thorns:10,unbreaking:10,mending:10,respiration:10,aqua_affinity:10')} 1`)
-      await sleep(500)
-      bot.chat(`/give ${n} netherite_chestplate${ench('protection:10,fire_protection:10,blast_protection:10,projectile_protection:10,thorns:10,unbreaking:10,mending:10')} 1`)
-      await sleep(500)
-      bot.chat(`/give ${n} netherite_leggings${ench('protection:10,fire_protection:10,blast_protection:10,projectile_protection:10,thorns:10,unbreaking:10,mending:10,swift_sneak:10')} 1`)
-      await sleep(500)
-      bot.chat(`/give ${n} netherite_boots${ench('protection:10,fire_protection:10,blast_protection:10,projectile_protection:10,thorns:10,unbreaking:10,mending:10,feather_falling:10,depth_strider:10,frost_walker:10,soul_speed:10')} 1`)
-      await sleep(500)
-      bot.chat(`/give ${n} netherite_sword${ench('sharpness:10,smite:10,bane_of_arthropods:10,knockback:10,fire_aspect:10,looting:10,sweeping_edge:10,unbreaking:10,mending:10')} 1`)
-      await sleep(500)
-      bot.chat(`/give ${n} totem_of_undying 4`)
-      await sleep(500)
-      bot.chat(`/give ${n} enchanted_golden_apple 64`)
-      console.log(`[${ctx.name}] выдан БОГ-комплект (незерит, все зачары 10 уровня)`)
+      if (!has('helmet')) { bot.chat(`/give ${n} netherite_helmet${ench('protection:10,fire_protection:10,blast_protection:10,projectile_protection:10,thorns:10,unbreaking:10,mending:10,respiration:10,aqua_affinity:10')} 1`); await sleep(500) }
+      if (!has('chestplate')) { bot.chat(`/give ${n} netherite_chestplate${ench('protection:10,fire_protection:10,blast_protection:10,projectile_protection:10,thorns:10,unbreaking:10,mending:10')} 1`); await sleep(500) }
+      if (!has('leggings')) { bot.chat(`/give ${n} netherite_leggings${ench('protection:10,fire_protection:10,blast_protection:10,projectile_protection:10,thorns:10,unbreaking:10,mending:10,swift_sneak:10')} 1`); await sleep(500) }
+      if (!has('boots')) { bot.chat(`/give ${n} netherite_boots${ench('protection:10,fire_protection:10,blast_protection:10,projectile_protection:10,thorns:10,unbreaking:10,mending:10,feather_falling:10,depth_strider:10,frost_walker:10,soul_speed:10')} 1`); await sleep(500) }
+      if (!has('sword')) { bot.chat(`/give ${n} netherite_sword${ench('sharpness:10,smite:10,bane_of_arthropods:10,knockback:10,fire_aspect:10,looting:10,sweeping_edge:10,unbreaking:10,mending:10')} 1`); await sleep(500) }
+      if (!has('totem')) { bot.chat(`/give ${n} totem_of_undying 4`); await sleep(500) }
+      if (!has('apple')) { bot.chat(`/give ${n} enchanted_golden_apple 64`); await sleep(500) }
+      console.log(`[${ctx.name}] комплект дополнен (без очистки)`)
       setTimeout(() => { maybeArmor().then(() => maybeTotem()).then(() => maybeSword()) }, 1500)
     } catch (e) { /* не смог */ }
   }
@@ -736,20 +732,45 @@ function makeBot (ctx, cfg, version) {
   }
 
   // На вопрос отвечают по очереди ТРИ бойца (детерминированно, одинаково у всех)
+  const CANNED = [
+    'Всегда готов! Меч наточён!', 'Мы тут, хозяин! Скажи - и в бой!', 'Готовы рвать их на части!',
+    'Во все лапы... то есть руки готов!', 'Скажи цель - укажем народу!', 'Наш меч не дремлет!',
+    'Всегда наготове, командир!', 'Ждём приказа, капитан!'
+  ]
+
   async function maybeAIAnswer (question) {
     const g = ctx.group
-    const size = (g && g.rowCount) || 8
-    let h = 0
-    for (const ch of question) h = (h * 31 + ch.charCodeAt(0)) >>> 0
-    const picks = [h % size, (h + 7) % size, (h + 13) % size]
-    const rank = picks.indexOf(ctx.slotIndex || 0)
+    if (!g) return
+    const now = Date.now()
+    // первым обработавшим сообщение назначает ответчиков (из ОНЛАЙН бойцов)
+    if (g.aiQ !== question || !g.aiQAt || now - g.aiQAt > 5000) {
+      if (g.aiQAt && now - g.aiQAt < 10000) return // слишком часто
+      g.aiQ = question
+      g.aiQAt = now
+      const members = (g.ctxs || []).filter((c) => c && c.bot && c.bot.entity)
+      if (members.length === 0) return
+      let h = 0
+      for (const ch of question) h = (h * 31 + ch.charCodeAt(0)) >>> 0
+      const hashOf = (name) => {
+        let x = h
+        for (const ch of name) x = (x * 31 + ch.charCodeAt(0)) >>> 0
+        return x
+      }
+      const shuffled = members.slice().sort((a, b) => hashOf(a.name) - hashOf(b.name))
+      g.aiResponders = shuffled.slice(0, Math.min(3, shuffled.length))
+    }
+    const rank = (g.aiResponders || []).indexOf(ctx)
     if (rank === -1) return
     if (Date.now() - (ctx.lastAIAt || 0) < 15000) return // не спамим
     ctx.lastAIAt = Date.now()
     setTimeout(async () => {
       try {
-        const answer = await groqAnswer(question, ctx.name)
-        if (answer) bot.chat(`${ctx.name}: ${answer}`)
+        let answer = null
+        try {
+          answer = await groqAnswer(question, ctx.name)
+        } catch (e) { /* падаем на запасные */ }
+        if (!answer) answer = CANNED[Math.floor(Math.random() * CANNED.length)]
+        bot.chat(`${ctx.name}: ${answer}`)
       } catch (e) { /* молчим */ }
     }, 800 + rank * 4500)
   }
