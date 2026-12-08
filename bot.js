@@ -270,6 +270,7 @@ function makeBot (ctx, cfg, version) {
 
   function movementTick () {
     if (!bot.entity) return
+    if (ctx.building) return // строит коробку - движением не управляем
     // команда "стойте" - стоим на месте, никуда не идём (атака рядом остаётся)
     if (ctx.frozen) {
       setGoal('frozen', null, false)
@@ -837,6 +838,12 @@ function makeBot (ctx, cfg, version) {
       if (ctx.onTeleportCommand) ctx.onTeleportCommand()
       return
     }
+    // стройка: "войны, построй(те) коробку/коробки" - каждый бот строит свою, с задержками
+    if (/(коробк|ящик|сруб)/u.test(msg) && /(постро|строй)/u.test(msg)) {
+      ctx.frozen = false
+      setTimeout(() => { buildCrate().catch(() => {}) }, (ctx.slotIndex || 0) * 2200)
+      return
+    }
     if (/постройся|стройся|стройтесь|формация|вокруг меня/.test(msg)) {
       ctx.frozen = false
       if (ctx.onFormCommand) ctx.onFormCommand(true)
@@ -873,6 +880,83 @@ function makeBot (ctx, cfg, version) {
     // всё остальное - ИИ отвечает: вопросы, "атакуем!!", "как дела?", фразы - что угодно
     maybeAIAnswer(raw, un)
   })
+
+  // ---------- стройка: деревянная коробка 3x3x3 ----------
+  // коробка: стены 2 высотой с полой серединой + крыша, из дубовых досок
+  const CRATE = (() => {
+    const list = []
+    for (const y of [1, 2]) {
+      for (const x of [0, 1, 2]) {
+        for (const z of [0, 1, 2]) {
+          if (x === 1 && z === 1) continue // внутри пусто
+          list.push({ x, y, z })
+        }
+      }
+    }
+    for (const x of [0, 1, 2]) {
+      for (const z of [0, 1, 2]) list.push({ x, y: 3, z }) // крыша
+    }
+    return list
+  })()
+
+  function findPlaceReference (p) {
+    const dirs = [ [0, -1, 0], [0, 1, 0], [1, 0, 0], [-1, 0, 0], [0, 0, 1], [0, 0, -1] ]
+    for (const d of dirs) {
+      const npos = p.offset(d[0], d[1], d[2])
+      const n = bot.blockAt(npos)
+      if (n && n.boundingBox === 'block') {
+        return { block: n, face: p.minus(npos) }
+      }
+    }
+    return null
+  }
+
+  function buildCellPos () {
+    const g = ctx.group
+    const ownerPos = (g && g.ownerPos) || ctx.lastOwnerPos
+    if (!ownerPos) return null
+    const idx = ctx.slotIndex || 0
+    const col = idx % 6
+    const row = Math.floor(idx / 6)
+    return ownerPos.offset((col - 2.5) * 4, 0, (row - 2) * 4) // угол коробки
+  }
+
+  async function buildCrate () {
+    if (ctx.building) return
+    if (ctx.target && ctx.target.health > 0) return // в бою не строим
+    ctx.building = true
+    ctx.movementKey = ''
+    try {
+      bot.chat(`/give ${bot.username} oak_planks 64`) // у ботов есть OP
+      await sleep(1300)
+      const cell = buildCellPos()
+      if (!cell) return
+      try {
+        await bot.pathfinder.goto(new goals.GoalNear(cell.x + 1, cell.y, cell.z + 1, 2))
+      } catch (e) { /* и так сойдёт */ }
+      let ok = 0
+      for (const rel of CRATE) {
+        if (!ctx.building) break
+        if (ctx.target && ctx.target.health > 0) break // в бой!
+        const p = cell.offset(rel.x, rel.y, rel.z)
+        try {
+          const cur = bot.blockAt(p)
+          if (cur && cur.boundingBox === 'block') { ok++; continue } // уже стоит
+          const ref = findPlaceReference(p)
+          if (!ref) continue
+          const item = bot.inventory.items().find((i) => i.name.includes('planks'))
+          if (!item) break
+          if (!bot.heldItem || !bot.heldItem.name.includes('planks')) await bot.equip(item, 'hand')
+          await bot.placeBlock(ref.block, ref.face)
+          ok++
+          await sleep(300)
+        } catch (e) { /* блок не встал - дальше */ }
+      }
+      console.log(`[${ctx.name}] коробка: ${ok}/${CRATE.length} блоков`)
+    } finally {
+      ctx.building = false
+    }
+  }
 
   // ---------- ЛС-команды (только хозяин и Рэгзэн) ----------
   // "атакуй X" -> ВСЕ боты атакуют X молча (ничего в общий чат!); "отставить ..." -> отбой
