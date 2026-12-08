@@ -28,6 +28,8 @@ async function main () {
       const half = Math.ceil(owner.bots.length / 2)
       if (BOT_GROUP === '2') { myBots = owner.bots.slice(half); slotOffset = half } else { myBots = owner.bots.slice(0, half) }
       console.log(`[*] Процесс ${BOT_GROUP}: ${myBots.length} ботов: ${myBots.join(', ')}`)
+    } else if (BOT_GROUP !== '1') {
+      myBots = [] // маленькие пары живут ТОЛЬКО в первом процессе - иначе война логинов!
     }
     const ctxs = myBots.map((name, idx) => ({
       name,
