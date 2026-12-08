@@ -248,8 +248,10 @@ function makeBot (ctx, cfg, version) {
             }
           }).catch((e) => console.log(`[${ctx.name}] ошибка взгляда: ${e.message}`))
         } else {
-          const look = (ownerEntity() && ownerEntity().position) || ctx.lastOwnerPos
-          if (look) bot.lookAt(pos.offset(look.x - pos.x, 1.62, look.z - pos.z), true)
+          // смотрим ИМЕННО на владельца - прямо в его сторону, в голову
+          const oe2 = ownerEntity()
+          const look = (oe2 && oe2.position) || ctx.lastOwnerPos
+          if (look) bot.lookAt(look.offset(0, 1.55, 0), true).catch(() => {})
         }
       } catch (e) { console.log(`[${ctx.name}] ошибка взгляда: ${e.message}`) }
       return
@@ -331,8 +333,8 @@ function makeBot (ctx, cfg, version) {
     if (ctx.group && ctx.group.formation) {
       const target = rowTargetPos()
       const g = ctx.group
-      const faceYaw = ((g && g.formYaw != null) ? g.formYaw : 0) + Math.PI // лицом к владельцу, все одинаково
-      if (target) settleOrMove('row', target, 1.05, 1.3, 1.5, faceYaw); else setGoal('idle', null, false)
+      // взгляд - точно на владельца (см. settleOrMove), позиция - максимально ровно
+      if (target) settleOrMove('row', target, 1.05, 0.6, 1.5); else setGoal('idle', null, false)
       return
     }
     moveRing(cfg.formation.radiusWalk)
@@ -838,10 +840,29 @@ function makeBot (ctx, cfg, version) {
       if (ctx.onTeleportCommand) ctx.onTeleportCommand()
       return
     }
-    // стройка: "войны, построй(те) коробку/коробки" - каждый бот строит свою, с задержками
+    // стройка: "войны, построй(те) коробку" - ВСЕГО ОДНА коробка за раз, строит ближайший бот
     if (/(коробк|ящик|сруб)/u.test(msg) && /(постро|строй)/u.test(msg)) {
-      ctx.frozen = false
-      setTimeout(() => { buildCrate().catch(() => {}) }, (ctx.slotIndex || 0) * 2200)
+      const g = ctx.group
+      if (!g || g.buildBusy) return // уже идёт стройка - не несколько за раз
+      const oe2 = ownerEntity()
+      const op = (oe2 && oe2.position) || ctx.lastOwnerPos
+      if (!op) return
+      const yaw = (oe2 && typeof oe2.yaw === 'number') ? oe2.yaw : ((g.ownerYaw != null) ? g.ownerYaw : 0)
+      const fx = -Math.sin(yaw)
+      const fz = Math.cos(yaw)
+      // место: ровно перед владельцем (угол клетки 3x3)
+      const cell = { x: Math.floor(op.x + fx * 5) - 1, y: Math.floor(op.y), z: Math.floor(op.z + fz * 5) - 1 }
+      let best = null
+      let bestD = Infinity
+      for (const c of (g.ctxs || [])) {
+        if (!c.bot || !c.bot.entity || !c.startBuild) continue
+        const p = c.bot.entity.position
+        const d = (p.x - (cell.x + 1)) ** 2 + (p.y - cell.y) ** 2 + (p.z - (cell.z + 1)) ** 2
+        if (d < bestD) { bestD = d; best = c }
+      }
+      if (!best) return
+      g.buildBusy = true
+      best.startBuild(cell).catch(() => {}).finally(() => { g.buildBusy = false })
       return
     }
     if (/постройся|стройся|стройтесь|формация|вокруг меня/.test(msg)) {
@@ -911,26 +932,15 @@ function makeBot (ctx, cfg, version) {
     return null
   }
 
-  function buildCellPos () {
-    const g = ctx.group
-    const ownerPos = (g && g.ownerPos) || ctx.lastOwnerPos
-    if (!ownerPos) return null
-    const idx = ctx.slotIndex || 0
-    const col = idx % 6
-    const row = Math.floor(idx / 6)
-    return ownerPos.offset((col - 2.5) * 4, 0, (row - 2) * 4) // угол коробки
-  }
-
-  async function buildCrate () {
+  // одна коробка за раз: строит БЛИЖАЙШИЙ к месту бот, остальные не участвуют
+  async function buildCrate (cell) {
     if (ctx.building) return
     if (ctx.target && ctx.target.health > 0) return // в бою не строим
     ctx.building = true
     ctx.movementKey = ''
     try {
-      bot.chat(`/give ${bot.username} oak_planks 64`) // у ботов есть OP
+      bot.chat(`/give ${bot.username} oak_planks 64`) // из креатива
       await sleep(1300)
-      const cell = buildCellPos()
-      if (!cell) return
       try {
         await bot.pathfinder.goto(new goals.GoalNear(cell.x + 1, cell.y, cell.z + 1, 2))
       } catch (e) { /* и так сойдёт */ }
@@ -938,7 +948,7 @@ function makeBot (ctx, cfg, version) {
       for (const rel of CRATE) {
         if (!ctx.building) break
         if (ctx.target && ctx.target.health > 0) break // в бой!
-        const p = cell.offset(rel.x, rel.y, rel.z)
+        const p = mineflayer.vec3(cell.x + rel.x, cell.y + rel.y, cell.z + rel.z)
         try {
           const cur = bot.blockAt(p)
           if (cur && cur.boundingBox === 'block') { ok++; continue } // уже стоит
@@ -954,9 +964,12 @@ function makeBot (ctx, cfg, version) {
       }
       console.log(`[${ctx.name}] коробка: ${ok}/${CRATE.length} блоков`)
     } finally {
+      // ресы из креатива убираем - лишние доски не остаются
+      try { bot.chat(`/clear ${bot.username} oak_planks`) } catch (e) { /* молча */ }
       ctx.building = false
     }
   }
+  ctx.startBuild = buildCrate
 
   // ---------- ЛС-команды (только хозяин и Рэгзэн) ----------
   // "атакуй X" -> ВСЕ боты атакуют X молча (ничего в общий чат!); "отставить ..." -> отбой
