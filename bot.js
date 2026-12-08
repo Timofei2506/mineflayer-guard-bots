@@ -338,6 +338,15 @@ function makeBot (ctx, cfg, version) {
   }
 
   // ---------- выбор цели ----------
+  function findPlayerEntity (name) {
+    const lower = (name || '').toLowerCase()
+    for (const n of Object.keys(bot.players)) {
+      const p = bot.players[n]
+      if (p && p.entity && n.toLowerCase() === lower) return p.entity
+    }
+    return null
+  }
+
   function pickTarget () {
     const me = bot.entity
     if (!me) return null
@@ -497,6 +506,24 @@ function makeBot (ctx, cfg, version) {
     const now = Date.now()
     for (const [id, exp] of ctx.recentAttackers) {
       if (exp < now) ctx.recentAttackers.delete(id)
+    }
+    // приказ из ЛС "атакуй X": цель ТОЛЬКО по приказу, все боты, молча
+    const g = ctx.group
+    if (g && g.attackTarget) {
+      const ent = findPlayerEntity(g.attackTarget)
+      if (ent) {
+        if (ctx.target !== ent) {
+          ctx.target = ent
+          ctx.movementKey = ''
+          console.log(`[${ctx.name}] приказ: атакую ${g.attackTarget}`)
+        }
+      }
+      return
+    }
+    if (ctx.forcedTargetName) {
+      ctx.forcedTargetName = null
+      ctx.target = null
+      ctx.movementKey = ''
     }
     // цель может смениться (появился ближе/опаснее); не "мигаем" между равными целями
     const candidate = pickTarget()
@@ -845,6 +872,39 @@ function makeBot (ctx, cfg, version) {
 
     // всё остальное - ИИ отвечает: вопросы, "атакуем!!", "как дела?", фразы - что угодно
     maybeAIAnswer(raw, un)
+  })
+
+  // ---------- ЛС-команды (только хозяин и Рэгзэн) ----------
+  // "атакуй X" -> ВСЕ боты атакуют X молча (ничего в общий чат!); "отставить ..." -> отбой
+  function normNick (s) {
+    return (s || '').toLowerCase().replace(/[а-яё]/gi, (ch) => ({ 'а': 'a', 'в': 'b', 'е': 'e', 'ё': 'e', 'к': 'k', 'м': 'm', 'н': 'h', 'о': 'o', 'р': 'p', 'с': 'c', 'т': 't', 'у': 'y', 'х': 'x' }[ch] || ch))
+  }
+  function secretCommand (username, message) {
+    const wl = cfg.aiChatWhitelist || []
+    if (!wl.includes(normNick(username))) return // только хозяин и Рэгзэн
+    const g = ctx.group
+    if (!g) return
+    const raw = (message || '').trim()
+    const m = raw.toLowerCase()
+    if (/^атакуй\s+/u.test(m)) {
+      g.attackTarget = raw.replace(/^атакуй\s+/i, '').trim()
+      return
+    }
+    if (/^отставить/u.test(m)) {
+      g.attackTarget = null
+      for (const c of (g.ctxs || [])) {
+        try {
+          if (c.bot) { c.target = null; c.forcedTargetName = null; c.movementKey = '' }
+        } catch (e) { /* молча */ }
+      }
+    }
+  }
+  bot.on('whisper', (username, message) => secretCommand(username, message))
+  // страховка: если сервер прислал ЛС обычным chat-событием
+  bot.on('chat', (username, message) => {
+    const s = message || ''
+    const mm = s.match(/^\[[^\]]*->\s*[^\]]*\]\s*([\s\S]*)$/) || s.match(/^[a-zA-Z0-9_]+ whispers(?: to you)?:?\s*([\s\S]*)$/i)
+    if (mm) secretCommand(username, mm[1])
   })
 
   bot.on('kicked', (reason) => {
