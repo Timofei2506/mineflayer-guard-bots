@@ -8,7 +8,7 @@ on:
 
 concurrency:
   group: minecraft-bots
-  cancel-in-progress: false
+  cancel-in-progress: true  # новый запуск ВСЕГДА заменяет старый - иначе очередь вечно забита
 
 jobs:
   bots:
