@@ -1,0 +1,37 @@
+name: Minecraft Bots 2
+
+on:
+  workflow_dispatch:   # ручной запуск
+  schedule:
+    # вторая половина армии - второй процесс (против лагов), смещён по расписанию
+    - cron: '45 */5 * * *'
+
+concurrency:
+  group: minecraft-bots-2
+  cancel-in-progress: true  # новый запуск ВСЕГДА заменяет старый
+
+jobs:
+  bots:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci || npm install
+
+      - name: Run bots
+        run: node index.js
+        env:
+          RUN_MINUTES: '290'
+          BOT_GROUP: '2'
+          MC_HOST: russiarus.aternos.me
+          MC_PORT: '42731'
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}

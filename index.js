@@ -18,15 +18,24 @@ async function main () {
   // ---------- контексты ботов ----------
   const groups = []
 
+  const BOT_GROUP = process.env.BOT_GROUP || '1'
   for (const owner of cfg.owners) {
-    const group = { ownerPos: null, ownerYaw: null, formation: false, formYaw: 0, rowCount: owner.bots.length, gearBusy: false, gearActive: null, teleportAt: 0 } // общее состояние группы
-    const ctxs = owner.bots.map((name, idx) => ({
+    const group = { ownerPos: null, ownerYaw: null, formation: false, formYaw: 0, formBase: null, rowCount: owner.bots.length, gearBusy: false, gearActive: null, teleportAt: 0 } // общее состояние группы
+    // разделение армии на два процесса (против лагов): половина ботов в каждом
+    let myBots = owner.bots
+    let slotOffset = 0
+    if (owner.bots.length > 3) {
+      const half = Math.ceil(owner.bots.length / 2)
+      if (BOT_GROUP === '2') { myBots = owner.bots.slice(half); slotOffset = half } else { myBots = owner.bots.slice(0, half) }
+      console.log(`[*] Процесс ${BOT_GROUP}: ${myBots.length} ботов: ${myBots.join(', ')}`)
+    }
+    const ctxs = myBots.map((name, idx) => ({
       name,
       ownerName: owner.name,
       group,
       // свой угол в кольце вокруг владельца и позиция в ряду: боты окружают его, а не толпятся
-      slotAngle: (Math.PI * 2 * idx) / owner.bots.length + Math.PI / 4,
-      slotIndex: idx,
+      slotAngle: (Math.PI * 2 * (idx + slotOffset)) / owner.bots.length + Math.PI / 4,
+      slotIndex: idx + slotOffset,
       bot: null,
       restarting: false,
       needsGear: false,
@@ -54,6 +63,8 @@ async function main () {
         if (group.formation === on) return // команда слышна всем ботами - обрабатываем один раз
         group.formation = on
         if (on && group.ownerYaw != null) group.formYaw = group.ownerYaw // ряд фиксируем по взгляду владельца
+        if (on && group.ownerPos) group.formBase = { x: group.ownerPos.x, y: group.ownerPos.y, z: group.ownerPos.z } // строй стоит НА МЕСТЕ
+        if (!on) group.formBase = null
         console.log(`[*] ${owner.name}: ${on ? 'Стройся!' : 'Разойдись!'} (formYaw=${group.formYaw.toFixed(2)}, ownerYaw=${group.ownerYaw == null ? 'нет' : group.ownerYaw.toFixed(2)})`)
         if (ctx.bot) {
           ctx.bot.chat(on ? `${ctx.name}: выстраиваюсь в ряд!` : `${ctx.name}: рассредоточился!`)

@@ -126,11 +126,13 @@ function makeBot (ctx, cfg, version) {
   // Ряд ("Стройся"): шеренги перед владельцем поперёк его взгляда.
   // Максимум maxPerRow в шеренге - иначе с 27 ботами ряд уходит на 20+ блоков в стороны.
   // Задние шеренги выстраиваются ПОЗАДИ передней, шаг 2.2 блока вглубь.
-  function rowTargetPos () {
+  function rowTargetPos (mode) {
+    // 'front' - статичный строй перед владельцем (стройся); 'back' - ровный эскорт за спиной
     const g = ctx.group
-    const base = (g && g.ownerPos) || ctx.lastOwnerPos
+    const staticRow = mode === 'front'
+    const base = (staticRow && g && g.formBase) ? g.formBase : ((g && g.ownerPos) || ctx.lastOwnerPos)
     if (!base) return null
-    const yaw = (g && g.formYaw != null) ? g.formYaw : 0
+    const yaw = staticRow ? ((g && g.formYaw != null) ? g.formYaw : 0) : ((g && g.ownerYaw != null) ? g.ownerYaw : 0)
     const n = (g && g.rowCount) || 1
     const per = Math.min(cfg.formation.maxPerRow || 9, n)
     const rowIdx = Math.floor((ctx.slotIndex || 0) / per)
@@ -139,7 +141,7 @@ function makeBot (ctx, cfg, version) {
     const k = col - (inRow - 1) / 2
     const fx = -Math.sin(yaw); const fz = Math.cos(yaw) // вперёд по взгляду владельца
     const rx = -Math.cos(yaw); const rz = -Math.sin(yaw) // вправо
-    const d = cfg.formation.rowDistance + rowIdx * 2.2
+    const d = (mode === 'back' ? -4 : cfg.formation.rowDistance) + rowIdx * 2.2
     const s = cfg.formation.rowSpacing
     return { x: base.x + fx * d + rx * k * s, y: base.y, z: base.z + fz * d + rz * k * s }
   }
@@ -331,13 +333,19 @@ function makeBot (ctx, cfg, version) {
     }
     // "Стройся" - ряд перед владельцем: встаём МАКСИМАЛЬНО ровно и все смотрим ПРЯМО
     if (ctx.group && ctx.group.formation) {
-      const target = rowTargetPos()
+      const target = rowTargetPos('front')
       const g = ctx.group
       // взгляд - точно на владельца (см. settleOrMove), позиция - максимально ровно
       if (target) settleOrMove('row', target, 1.05, 0.6, 1.5); else setGoal('idle', null, false)
       return
     }
-    moveRing(cfg.formation.radiusWalk)
+    // дефолт: РОВНЫЙ строй-эскорт за спиной владельца (ряды по 9, между ботами 1 блок)
+    if (ctx.freeWalk) {
+      moveRing(cfg.formation.radiusWalk)
+      return
+    }
+    const ep = rowTargetPos('back')
+    if (ep) settleOrMove('escort', ep, 1.05, 0.6, 1.5); else setGoal('idle', null, false)
   }
 
   // ---------- выбор цели ----------
@@ -827,6 +835,7 @@ function makeBot (ctx, cfg, version) {
     }
     if (/(^|\s)(иди|идите|двигайся|двигайтесь|следуй|следуйте|шагай|шагайте|гуляй|гуляйте|resume|отбой)(\s|$)/u.test(msg)) {
       ctx.frozen = false
+      ctx.freeWalk = false
       bot.chat('Продолжаю движение')
       return
     }
@@ -852,6 +861,9 @@ function makeBot (ctx, cfg, version) {
       const fz = Math.cos(yaw)
       // место: ровно перед владельцем (угол клетки 3x3)
       const cell = { x: Math.floor(op.x + fx * 5) - 1, y: Math.floor(op.y), z: Math.floor(op.z + fz * 5) - 1 }
+      // коробку строит только ОДИН процесс (по чётности места) - всего одна за раз
+      const wantGroup = String((Math.abs(cell.x) + Math.abs(cell.z)) % 2 + 1)
+      if ((process.env.BOT_GROUP || '1') !== wantGroup) return
       let best = null
       let bestD = Infinity
       for (const c of (g.ctxs || [])) {
@@ -865,13 +877,15 @@ function makeBot (ctx, cfg, version) {
       best.startBuild(cell).catch(() => {}).finally(() => { g.buildBusy = false })
       return
     }
-    if (/постройся|стройся|стройтесь|формация|вокруг меня/.test(msg)) {
+    if (/постройся|стройся|стройтесь|стройте|строй(\s|$|!|\?|,)|в строй|линию|шеренгу?|формация|вокруг меня/u.test(msg)) {
       ctx.frozen = false
+      ctx.freeWalk = false
       if (ctx.onFormCommand) ctx.onFormCommand(true)
       return
     }
     if (/разойдитесь|разойдись|вольно|рассредоточьтесь|к барьеру/.test(msg)) {
       ctx.frozen = false
+      ctx.freeWalk = true
       if (ctx.onFormCommand) ctx.onFormCommand(false)
       return
     }
@@ -978,13 +992,26 @@ function makeBot (ctx, cfg, version) {
   }
   function secretCommand (username, message) {
     const wl = cfg.aiChatWhitelist || []
-    if (!wl.includes(normNick(username))) return // только хозяин и Рэгзэн
+    const unorm = normNick(username)
+    const raw0 = (message || '').trim()
+    const isRelay = /^реле:/u.test(raw0)
+    // реле-приказы принимаем и от ботов армии (второй процесс)
+    if (!wl.includes(unorm)) {
+      let ok = false
+      for (const o of (cfg.owners || [])) {
+        if (normNick(o.name) === unorm) { ok = true; break }
+        for (const b of (o.bots || [])) if (normNick(b) === unorm) { ok = true; break }
+        if (ok) break
+      }
+      if (!(isRelay && ok)) return // только хозяин и Рэгзэн
+    }
     const g = ctx.group
     if (!g) return
-    const raw = (message || '').trim()
+    const raw = raw0.replace(/^реле:\s*/u, '')
     const m = raw.toLowerCase()
     if (/^атакуй\s+/u.test(m)) {
       g.attackTarget = raw.replace(/^атакуй\s+/i, '').trim()
+      if (!isRelay) relaySecret(raw) // проброс в другой процесс
       return
     }
     if (/^отставить/u.test(m)) {
@@ -994,7 +1021,17 @@ function makeBot (ctx, cfg, version) {
           if (c.bot) { c.target = null; c.forcedTargetName = null; c.movementKey = '' }
         } catch (e) { /* молча */ }
       }
+      if (!isRelay) relaySecret(raw)
     }
+  }
+
+  // проброс ЛС-приказа остальным ботам армии (невидимо для игроков) - чтобы оба процесса знали
+  function relaySecret (text) {
+    const names = []
+    for (const o of (cfg.owners || [])) for (const b of (o.bots || [])) if (b !== bot.username) names.push(b)
+    names.forEach((n, i) => {
+      setTimeout(() => { try { bot.whisper(n, 'реле: ' + text) } catch (e) { /* молча */ } }, i * 200)
+    })
   }
   bot.on('whisper', (username, message) => secretCommand(username, message))
   // страховка: если сервер прислал ЛС обычным chat-событием

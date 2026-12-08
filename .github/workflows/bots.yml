@@ -31,6 +31,7 @@ jobs:
         run: node index.js
         env:
           RUN_MINUTES: '290'
+          BOT_GROUP: '1'
           MC_HOST: russiarus.aternos.me
           MC_PORT: '42731'
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
