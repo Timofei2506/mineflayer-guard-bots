@@ -705,7 +705,7 @@ function makeBot (ctx, cfg, version) {
         messages: [
           {
             role: 'system',
-            content: `Ты - боец отряда "Войны" в Minecraft по имени ${botName}. Вы - верные воины хозяина EHOT_EHOTbI4, дерзкие, весёлые, дружные. Отвечай ПО-РУССКИ, коротко (одно-два предложения, до 90 символов), как боец в игровом чате. Без мата и оскорблений.`
+            content: `Ты - боец отряда "Войны" в Minecraft по имени ${botName}. Вы - верные воины хозяина EHOT_EHOTbI4, дерзкие, весёлые, дружные. Тебе могут писать вопросы ("как дела?", "вы готовы?"), фразы и восклицания ("атакуем!!") - реагируй как живой боец в игровом чате. Отвечай ПО-РУССКИ, коротко (одно-два предложения, до 90 символов). Без мата и оскорблений. Если приказ - только хозяин может командовать, но отвечай с энтузиазмом.`
           },
           { role: 'user', content: question }
         ]
@@ -744,7 +744,7 @@ function makeBot (ctx, cfg, version) {
     const now = Date.now()
     // первым обработавшим сообщение назначает ответчиков (из ОНЛАЙН бойцов)
     if (g.aiQ !== question || !g.aiQAt || now - g.aiQAt > 5000) {
-      if (g.aiQAt && now - g.aiQAt < 10000) return // слишком часто
+      if (g.aiQAt && now - g.aiQAt < 5000) return // слишком часто
       g.aiQ = question
       g.aiQAt = now
       const members = (g.ctxs || []).filter((c) => c && c.bot && c.bot.entity)
@@ -761,7 +761,7 @@ function makeBot (ctx, cfg, version) {
     }
     const rank = (g.aiResponders || []).indexOf(ctx)
     if (rank === -1) return
-    if (Date.now() - (ctx.lastAIAt || 0) < 15000) return // не спамим
+    if (Date.now() - (ctx.lastAIAt || 0) < 12000) return // не спамим
     ctx.lastAIAt = Date.now()
     setTimeout(async () => {
       try {
@@ -772,7 +772,7 @@ function makeBot (ctx, cfg, version) {
         if (!answer) answer = CANNED[Math.floor(Math.random() * CANNED.length)]
         bot.chat(`${ctx.name}: ${answer}`)
       } catch (e) { /* молчим */ }
-    }, 800 + rank * 4500)
+    }, 700 + rank * 3200)
   }
 
   bot.on('chat', (username, message) => {
@@ -782,15 +782,9 @@ function makeBot (ctx, cfg, version) {
     if (!/^войны(\s|,|!|\?|$)/u.test(raw)) return
     const msg = raw.replace(/^войны[\s,!.—-]+/u, '').trim()
 
-    // ИИ-вопрос: "войны, вы готовы?" / "войны, как думаете, на кого нападём?" - отвечает любой игрок
-    if (/\?/.test(raw) || /(^|\s)(готовы?|думае(те|шь)|на кого|что думае|как думае|как вам|почему|зачем|когда|сколько|кто|что|как|где)\b/u.test(msg)) {
-      maybeAIAnswer(raw)
-      return
-    }
-
     const fromMyOwner = un === ownerName.toLowerCase()
-    // командовать ботом может ТОЛЬКО его владелец (не оба владельца, а именно свой)
-    if (!fromMyOwner) return
+    // командовать ботом может ТОЛЬКО его владелец; всё остальное (вопросы, "атакуем!!", фразы) - ИИ
+    if (fromMyOwner) {
     // "стойте/стоп" - встать на месте; "иди/двигайтесь" - снова следовать
     if (/(^|\s)(стоп|стой|стойте|замирай|замирайте|замри|замрите|фриз|stop)(\s|$)/u.test(msg)) {
       ctx.frozen = true
@@ -841,7 +835,12 @@ function makeBot (ctx, cfg, version) {
     }
     if (/выдай\s+комплект|новый\s+комплект|топовый\s+комплект|экипируйся|снаряди/.test(msg)) {
       giveTopOutfit()
+      return
     }
+    } // end if (fromMyOwner)
+
+    // всё остальное - ИИ отвечает: вопросы, "атакуем!!", "как дела?", фразы - что угодно
+    maybeAIAnswer(raw)
   })
 
   bot.on('kicked', (reason) => {
