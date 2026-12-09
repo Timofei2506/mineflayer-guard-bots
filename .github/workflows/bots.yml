@@ -1,10 +1,7 @@
 name: Minecraft Bots
 
 on:
-  workflow_dispatch:   # ручной запуск
-  schedule:
-    # каждые 5 часов - джоба живёт ~4ч50м, потом сама завершается и её перезапускает cron
-    - cron: '15 */5 * * *'
+  workflow_dispatch:   # ТОЛЬКО вручную (автоотключено - защита от бана GitHub)
 
 concurrency:
   group: minecraft-bots
@@ -13,7 +10,7 @@ concurrency:
 jobs:
   bots:
     runs-on: ubuntu-latest
-    timeout-minutes: 330
+    timeout-minutes: 180
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -30,7 +27,7 @@ jobs:
       - name: Run bots
         run: node index.js
         env:
-          RUN_MINUTES: '290'
+          RUN_MINUTES: '170'
           BOT_GROUP: '1'
           MC_HOST: russiarus.aternos.me
           MC_PORT: '42731'
